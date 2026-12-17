@@ -1,0 +1,6 @@
+{
+  "name": "Aurevia Share",
+  "description": "High-speed offline peer-to-peer Android file sharing built with Wi-Fi Direct, streaming TCP sockets, QR pairing, SHA-256 verification, and Room transfer history.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

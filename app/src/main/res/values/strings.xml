@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_name">Aurevia Share</string>
+    <string name="brand_developer">Aurevia Labs</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_discover">Discover</string>
+    <string name="nav_transfers">Transfers</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+
+    <string name="action_send_files">Send Files</string>
+    <string name="action_receive_files">Receive Files</string>
+    <string name="action_qr_pair">QR Pair</string>
+    <string name="action_scan_qr">Scan QR</string>
+    <string name="action_show_qr">Show QR</string>
+    <string name="action_discover_peers">Scan Nearby</string>
+    <string name="action_stop_discovery">Stop Scan</string>
+    <string name="action_connect">Connect</string>
+    <string name="action_disconnect">Disconnect</string>
+    <string name="action_accept">Accept</string>
+    <string name="action_decline">Decline</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_clear_history">Clear History</string>
+
+    <string name="notif_channel_transfers">File Transfers</string>
+    <string name="notif_channel_transfers_desc">Real-time progress and completion alerts for Aurevia Share file transfers.</string>
+    <string name="notif_channel_requests">Incoming Transfer Requests</string>
+    <string name="notif_channel_requests_desc">Security alerts for incoming device pairing and file transfer requests.</string>
+</resources>
