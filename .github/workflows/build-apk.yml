@@ -2,8 +2,10 @@ name: Build Aurevia Share Debug APK
 
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -39,9 +41,22 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug --no-daemon
 
-      - name: Upload Debug APK
+      - name: Copy APK for Release
+        run: cp app/build/outputs/apk/debug/app-debug.apk Aurevia-Share-debug.apk
+
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Aurevia-Share-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: Aurevia-Share-debug.apk
           if-no-files-found: error
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-debug
+          name: Aurevia Share Debug APK
+          files: Aurevia-Share-debug.apk
+          prerelease: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
