@@ -14,32 +14,37 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 object QrCodeHelper {
 
-    fun generateQrBitmap(content: String, sizePx: Int = 560): Bitmap {
-        val hints = mapOf(
-            EncodeHintType.MARGIN to 1,
-            EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M
-        )
-        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
-        val width = matrix.width
-        val height = matrix.height
-        val pixels = IntArray(width * height)
-        val darkNavy = Color.parseColor("#071124")
-        val pureWhite = Color.WHITE
-        for (y in 0 until height) {
-            val rowOffset = y * width
-            for (x in 0 until width) {
-                pixels[rowOffset + x] = if (matrix[x, y]) darkNavy else pureWhite
+    fun generateQrBitmap(content: String, sizePx: Int = 560): Bitmap? {
+        if (content.isBlank() || sizePx <= 0) return null
+        return runCatching {
+            val hints = mapOf(
+                EncodeHintType.MARGIN to 1,
+                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M
+            )
+            val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+            val width = matrix.width
+            val height = matrix.height
+            val pixels = IntArray(width * height)
+            val darkNavy = Color.parseColor("#071124")
+            val pureWhite = Color.WHITE
+            for (y in 0 until height) {
+                val rowOffset = y * width
+                for (x in 0 until width) {
+                    pixels[rowOffset + x] = if (matrix[x, y]) darkNavy else pureWhite
+                }
             }
-        }
-        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
-            setPixels(pixels, 0, width, 0, 0, width, height)
-        }
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+                setPixels(pixels, 0, width, 0, 0, width, height)
+            }
+        }.getOrNull()
     }
 
     fun decodeFromImageProxy(image: ImageProxy, reader: MultiFormatReader): String? {
-        return runCatching {
+        return try {
             val yPlane = image.planes.firstOrNull() ?: return null
+            if (yPlane.rowStride <= 0 || image.width <= 0 || image.height <= 0) return null
             val buffer = yPlane.buffer
+            buffer.rewind()
             val data = ByteArray(buffer.remaining())
             buffer.get(data)
 
@@ -55,6 +60,10 @@ object QrCodeHelper {
             )
             val bitmap = BinaryBitmap(HybridBinarizer(source))
             reader.decode(bitmap).text
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { reader.reset() }
+        }
     }
 }

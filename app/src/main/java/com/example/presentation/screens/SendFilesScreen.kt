@@ -4,7 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Android
@@ -32,13 +33,12 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,18 +46,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.domain.model.ActiveTransferItem
 import com.example.domain.model.ConnectionStatusInfo
 import com.example.domain.model.FileCategory
 import com.example.domain.model.FileSelectionItem
 import com.example.presentation.Formatters
 import com.example.presentation.PairedTarget
+import com.example.presentation.components.ActiveTransferCard
+import com.example.presentation.components.FileTypeAvatar
 import com.example.presentation.components.SectionHeader
+import com.example.presentation.components.TransferStreamVisualizerCard
+import com.example.ui.theme.AureviaElectricBlue
+import com.example.ui.theme.AureviaElectricBlueBright
+import com.example.ui.theme.AureviaSuccess
+import com.example.ui.theme.AureviaViolet
+import com.example.ui.theme.AureviaWarning
 
 @Composable
 fun SendFilesScreen(
@@ -66,6 +76,7 @@ fun SendFilesScreen(
     selectedCategory: FileCategory?,
     pairedTarget: PairedTarget?,
     connectionStatus: ConnectionStatusInfo,
+    activeTransfers: List<ActiveTransferItem> = emptyList(),
     onAddFiles: (List<Uri>) -> Unit,
     onAddFolder: (Uri) -> Unit,
     onRemoveFile: (String) -> Unit,
@@ -73,29 +84,29 @@ fun SendFilesScreen(
     onSelectCategory: (FileCategory?) -> Unit,
     onOpenDiscoverOrQr: () -> Unit,
     onSendNow: () -> Unit,
+    onPauseTransfer: (String) -> Unit = {},
+    onRetryTransfer: (String) -> Unit = {},
+    onCancelTransfer: (String) -> Unit = {},
+    onClearFinishedTransfers: () -> Unit = {},
+    onPickerUnavailable: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    // Zero-permission Photo Picker for Images & Videos (Google Play Policy compliant)
     val mediaPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50),
         onResult = { uris -> if (uris.isNotEmpty()) onAddFiles(uris) }
     )
-
     val audioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
         onResult = { uris -> if (uris.isNotEmpty()) onAddFiles(uris) }
     )
-
     val docsPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
         onResult = { uris -> if (uris.isNotEmpty()) onAddFiles(uris) }
     )
-
     val apkAndAllPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
         onResult = { uris -> if (uris.isNotEmpty()) onAddFiles(uris) }
     )
-
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
         onResult = { treeUri -> treeUri?.let(onAddFolder) }
@@ -108,17 +119,86 @@ fun SendFilesScreen(
     Column(modifier = modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             item {
                 SectionHeader(
-                    title = "Select Files to Send",
-                    subtitle = "Choose media, audio, documents, APKs, or entire folders"
+                    title = "Send Files",
+                    subtitle = "Stream directly from storage with zero RAM buffering"
                 )
             }
 
-            // Picker Grid (2 rows x 3 items)
+            // Recipient Pill
+            item {
+                Surface(
+                    onClick = onOpenDiscoverOrQr,
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("select_recipient_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "RECIPIENT",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = targetLabel ?: "Tap to pair or scan QR",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (targetHost != null) AureviaSuccess else MaterialTheme.colorScheme.onSurface
+                            )
+                            if (targetHost != null) {
+                                Text(
+                                    text = "$targetHost:${pairedTarget?.port ?: 48820}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCodeScanner,
+                                contentDescription = "Pair device",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (activeTransfers.isNotEmpty()) {
+                item {
+                    TransferStreamVisualizerCard(
+                        transfers = activeTransfers,
+                        onClearFinished = onClearFinishedTransfers
+                    )
+                }
+                items(activeTransfers, key = { "send_${it.transferId}" }) { transfer ->
+                    ActiveTransferCard(
+                        item = transfer,
+                        onPause = onPauseTransfer,
+                        onRetry = onRetryTransfer,
+                        onCancel = onCancelTransfer
+                    )
+                }
+            }
+
+            // Category Picker Grid
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -127,11 +207,14 @@ fun SendFilesScreen(
                     ) {
                         PickerSourceTile(
                             icon = Icons.Default.PhotoLibrary,
+                            accent = AureviaElectricBlue,
                             label = "Photos & Video",
                             onClick = {
-                                mediaPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                )
+                                runCatching {
+                                    mediaPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                    )
+                                }.onFailure { onPickerUnavailable("Media picker unavailable on this device") }
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -139,24 +222,31 @@ fun SendFilesScreen(
                         )
                         PickerSourceTile(
                             icon = Icons.Default.AudioFile,
+                            accent = AureviaSuccess,
                             label = "Audio",
-                            onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                            onClick = {
+                                runCatching { audioPickerLauncher.launch(arrayOf("audio/*")) }
+                                    .onFailure { onPickerUnavailable("File picker unavailable on this device") }
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("pick_audio_button")
                         )
                         PickerSourceTile(
                             icon = Icons.Default.Description,
+                            accent = AureviaElectricBlueBright,
                             label = "Documents",
                             onClick = {
-                                docsPickerLauncher.launch(
-                                    arrayOf(
-                                        "application/pdf",
-                                        "text/*",
-                                        "application/msword",
-                                        "application/vnd.openxmlformats-officedocument.*"
+                                runCatching {
+                                    docsPickerLauncher.launch(
+                                        arrayOf(
+                                            "application/pdf",
+                                            "text/*",
+                                            "application/msword",
+                                            "application/vnd.openxmlformats-officedocument.*"
+                                        )
                                     )
-                                )
+                                }.onFailure { onPickerUnavailable("Document picker unavailable on this device") }
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -169,11 +259,14 @@ fun SendFilesScreen(
                     ) {
                         PickerSourceTile(
                             icon = Icons.Default.Android,
+                            accent = AureviaWarning,
                             label = "APK Files",
                             onClick = {
-                                apkAndAllPickerLauncher.launch(
-                                    arrayOf("application/vnd.android.package-archive", "*/*")
-                                )
+                                runCatching {
+                                    apkAndAllPickerLauncher.launch(
+                                        arrayOf("application/vnd.android.package-archive", "*/*")
+                                    )
+                                }.onFailure { onPickerUnavailable("File picker unavailable on this device") }
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -181,16 +274,24 @@ fun SendFilesScreen(
                         )
                         PickerSourceTile(
                             icon = Icons.Default.FolderOpen,
+                            accent = AureviaViolet,
                             label = "All Files",
-                            onClick = { apkAndAllPickerLauncher.launch(arrayOf("*/*")) },
+                            onClick = {
+                                runCatching { apkAndAllPickerLauncher.launch(arrayOf("*/*")) }
+                                    .onFailure { onPickerUnavailable("File picker unavailable on this device") }
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("pick_all_files_button")
                         )
                         PickerSourceTile(
                             icon = Icons.Default.CreateNewFolder,
+                            accent = AureviaElectricBlue,
                             label = "Folder",
-                            onClick = { folderPickerLauncher.launch(null) },
+                            onClick = {
+                                runCatching { folderPickerLauncher.launch(null) }
+                                    .onFailure { onPickerUnavailable("Folder picker unavailable on this device") }
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("pick_folder_button")
@@ -199,55 +300,6 @@ fun SendFilesScreen(
                 }
             }
 
-            // Target Peer Card
-            item {
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "RECIPIENT DEVICE",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = targetLabel ?: "No device paired yet",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            if (targetHost != null) {
-                                Text(
-                                    text = "$targetHost:${pairedTarget?.port ?: 48820}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = onOpenDiscoverOrQr,
-                            modifier = Modifier.testTag("select_recipient_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.QrCodeScanner,
-                                contentDescription = "Pair device",
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (targetHost == null) "Pair" else "Change")
-                        }
-                    }
-                }
-            }
-
-            // Category Filter Chips + Clear
             if (selectedFiles.isNotEmpty()) {
                 item {
                     Row(
@@ -256,7 +308,7 @@ fun SendFilesScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${selectedFiles.size} selected • ${Formatters.formatBytes(totalSize)}",
+                            text = "Queue (${selectedFiles.size})",
                             style = MaterialTheme.typography.titleMedium
                         )
                         TextButton(onClick = onClearFiles) {
@@ -287,17 +339,29 @@ fun SendFilesScreen(
                     }
                 }
 
-                items(filteredFiles, key = { it.id }) { file ->
-                    SelectedFileRow(
-                        item = file,
-                        onRemove = { onRemoveFile(file.id) }
-                    )
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            filteredFiles.forEachIndexed { idx, file ->
+                                if (idx > 0) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                                }
+                                SelectedFileRow(
+                                    item = file,
+                                    onRemove = { onRemoveFile(file.id) }
+                                )
+                            }
+                        }
+                    }
                 }
             } else {
                 item {
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         shape = MaterialTheme.shapes.medium,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -310,14 +374,14 @@ fun SendFilesScreen(
                                 imageVector = Icons.Default.InsertDriveFile,
                                 contentDescription = "Empty queue",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(28.dp)
                             )
                             Text(
-                                text = "Queue is empty",
-                                style = MaterialTheme.typography.titleMedium
+                                text = "No files selected yet",
+                                style = MaterialTheme.typography.titleSmall
                             )
                             Text(
-                                text = "Pick files or a folder above. Large files stream directly from storage without loading into RAM.",
+                                text = "Choose a file category or folder above to queue files.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -327,10 +391,10 @@ fun SendFilesScreen(
             }
         }
 
-        // Bottom Send Bar
+        // Bottom Transfer Dock
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            tonalElevation = 4.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -342,8 +406,8 @@ fun SendFilesScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "${selectedFiles.size} file(s)",
-                        style = MaterialTheme.typography.titleMedium
+                        text = "${selectedFiles.size} file(s) ready",
+                        style = MaterialTheme.typography.titleSmall
                     )
                     Text(
                         text = Formatters.formatBytes(totalSize),
@@ -354,6 +418,7 @@ fun SendFilesScreen(
                 Button(
                     onClick = onSendNow,
                     enabled = selectedFiles.isNotEmpty(),
+                    shape = CircleShape,
                     modifier = Modifier
                         .height(48.dp)
                         .testTag("start_send_button")
@@ -374,6 +439,7 @@ fun SendFilesScreen(
 @Composable
 private fun PickerSourceTile(
     icon: ImageVector,
+    accent: Color,
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -381,23 +447,30 @@ private fun PickerSourceTile(
     Surface(
         onClick = onClick,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         shape = MaterialTheme.shapes.medium,
-        modifier = modifier.height(82.dp)
+        modifier = modifier.height(86.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(10.dp),
+                .padding(12.dp),
             verticalArrangement = Arrangement.SpaceBetween,
             horizontalAlignment = Alignment.Start
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(22.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .background(accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = accent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.titleSmall,
@@ -413,70 +486,49 @@ private fun SelectedFileRow(
     item: FileSelectionItem,
     onRemove: () -> Unit
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        if (item.category == FileCategory.IMAGE || item.category == FileCategory.VIDEO) {
+            AsyncImage(
+                model = item.uri,
+                contentDescription = item.displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(MaterialTheme.shapes.small)
+            )
+        } else {
+            FileTypeAvatar(fileName = item.displayName, mimeType = item.mimeType)
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.displayName,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${Formatters.formatBytes(item.sizeBytes)} • ${item.category.label}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        IconButton(
+            onClick = onRemove,
+            modifier = Modifier.testTag("remove_file_button_${item.id}")
         ) {
-            if (item.category == FileCategory.IMAGE || item.category == FileCategory.VIDEO) {
-                AsyncImage(
-                    model = item.uri,
-                    contentDescription = item.displayName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(MaterialTheme.shapes.small)
-                )
-            } else {
-                val icon = when (item.category) {
-                    FileCategory.AUDIO -> Icons.Default.AudioFile
-                    FileCategory.APK -> Icons.Default.Android
-                    FileCategory.DOCUMENT -> Icons.Default.Description
-                    else -> Icons.Default.InsertDriveFile
-                }
-                Box(
-                    modifier = Modifier.size(44.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = item.category.label,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.displayName,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${Formatters.formatBytes(item.sizeBytes)} • ${item.category.label}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            IconButton(
-                onClick = onRemove,
-                modifier = Modifier.testTag("remove_file_button_${item.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Remove ${item.displayName}",
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Remove ${item.displayName}",
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

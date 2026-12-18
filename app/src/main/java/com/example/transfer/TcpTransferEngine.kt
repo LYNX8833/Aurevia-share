@@ -8,24 +8,26 @@ import com.example.domain.model.IncomingTransferRequest
 import com.example.domain.model.TransferDirection
 import com.example.domain.model.TransferStatus
 import com.example.networking.TcpProtocol
+import com.example.presentation.Formatters
 import com.example.security.SecurityManager
 import com.example.settings.SettingsRepository
 import com.example.storage.StorageRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
@@ -84,7 +86,8 @@ class TcpTransferEngine(
     private val settingsRepository: SettingsRepository
 ) : TransferEngine {
 
-    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler = CoroutineExceptionHandler { _, _ -> }
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
 
     private val _activeTransfers = MutableStateFlow<List<ActiveTransferItem>>(emptyList())
     override val activeTransfers: StateFlow<List<ActiveTransferItem>> = _activeTransfers.asStateFlow()
@@ -98,7 +101,10 @@ class TcpTransferEngine(
     private val _listeningPort = MutableStateFlow(TcpProtocol.DEFAULT_PORT)
     override val listeningPort: StateFlow<Int> = _listeningPort.asStateFlow()
 
+    private val serverLock = Any()
+    @Volatile
     private var serverSocket: ServerSocket? = null
+    @Volatile
     private var acceptJob: Job? = null
 
     private val pendingApprovals = ConcurrentHashMap<String, CompletableDeferred<Pair<Boolean, Boolean>>>()
@@ -112,33 +118,47 @@ class TcpTransferEngine(
     private val transferListMutex = kotlinx.coroutines.sync.Mutex()
 
     override fun startServer(preferredPort: Int) {
-        if (_isServerRunning.value) return
-        acceptJob = engineScope.launch {
-            val socket = runCatching { ServerSocket(preferredPort) }
-                .getOrElse { ServerSocket(0) }
-            serverSocket = socket
-            _listeningPort.value = socket.localPort
-            _isServerRunning.value = true
+        synchronized(serverLock) {
+            if (_isServerRunning.value || acceptJob?.isActive == true) return
+            acceptJob = engineScope.launch {
+                var socket: ServerSocket? = null
+                try {
+                    val safePort = if (preferredPort in 0..65535) preferredPort else TcpProtocol.DEFAULT_PORT
+                    socket = runCatching { ServerSocket(safePort) }
+                        .getOrElse { ServerSocket(0) }
+                    synchronized(serverLock) {
+                        serverSocket = socket
+                    }
+                    _listeningPort.value = socket.localPort
+                    _isServerRunning.value = true
 
-            try {
-                while (!socket.isClosed) {
-                    val client = socket.accept()
-                    launch { handleIncomingSocket(client) }
+                    while (!socket.isClosed) {
+                        val client = socket.accept()
+                        engineScope.launch { handleIncomingSocket(client) }
+                    }
+                } catch (_: Exception) {
+                    // Server socket closed or failed to bind
+                } finally {
+                    runCatching { socket?.close() }
+                    synchronized(serverLock) {
+                        if (serverSocket === socket) {
+                            serverSocket = null
+                            _isServerRunning.value = false
+                        }
+                    }
                 }
-            } catch (_: IOException) {
-                // Server socket closed cleanly
-            } finally {
-                _isServerRunning.value = false
             }
         }
     }
 
     override fun stopServer() {
-        runCatching { serverSocket?.close() }
-        serverSocket = null
-        acceptJob?.cancel()
-        acceptJob = null
-        _isServerRunning.value = false
+        synchronized(serverLock) {
+            runCatching { serverSocket?.close() }
+            serverSocket = null
+            acceptJob?.cancel()
+            acceptJob = null
+            _isServerRunning.value = false
+        }
     }
 
     override fun respondToIncomingRequest(sessionId: String, accept: Boolean, trustSender: Boolean) {
@@ -180,21 +200,30 @@ class TcpTransferEngine(
             return
         }
 
-        val sessionId = frame.getString("sessionId")
+        val sessionId = frame.optString("sessionId").takeIf { it.isNotBlank() }
+        val rawFiles = TcpProtocol.parseFilesArray(frame.optJSONArray("files"))
+        if (sessionId == null || rawFiles.isEmpty()) {
+            TcpProtocol.writeJsonFrame(
+                output,
+                JSONObject().put("accepted", false).put("reason", "Malformed transfer handshake")
+            )
+            client.close()
+            return
+        }
+
         val candidateToken = frame.optString("sessionToken", "")
-        val senderName = frame.optString("senderName", "Unknown Device")
+        val senderName = frame.optString("senderName", "Unknown Device").ifBlank { "Unknown Device" }
         val senderDeviceId = frame.optString("senderDeviceId", "")
-        val totalBytes = frame.optLong("totalBytes", 0L)
-        val rawFiles = TcpProtocol.parseFilesArray(frame.getJSONArray("files"))
+        val totalBytes = frame.optLong("totalBytes", 0L).coerceAtLeast(0L)
         val sanitizedFiles = rawFiles.map {
             it.copy(fileName = securityManager.sanitizeFileName(it.fileName))
         }
 
-        val settings = settingsRepository.settings.first()
+        val settings = runCatching { settingsRepository.settings.first() }.getOrNull()
         val tokenVerified = securityManager.verifySessionToken(candidateToken)
-        val isTrusted = senderDeviceId.isNotBlank() && settings.trustedDeviceIds.contains(senderDeviceId)
+        val isTrusted = senderDeviceId.isNotBlank() && (settings?.trustedDeviceIds?.contains(senderDeviceId) == true)
 
-        val acceptedPair: Pair<Boolean, Boolean> = if (tokenVerified && isTrusted && settings.autoAcceptTrustedDevices) {
+        val acceptedPair: Pair<Boolean, Boolean> = if (tokenVerified && isTrusted && settings?.autoAcceptTrustedDevices == true) {
             true to true
         } else {
             val deferred = CompletableDeferred<Pair<Boolean, Boolean>>()
@@ -227,7 +256,7 @@ class TcpTransferEngine(
         }
 
         if (acceptedPair.second && senderDeviceId.isNotBlank()) {
-            settingsRepository.addTrustedDevice(senderDeviceId)
+            runCatching { settingsRepository.addTrustedDevice(senderDeviceId) }
         }
 
         // Generate or adopt a verified session token scoped to this approved session
@@ -237,7 +266,7 @@ class TcpTransferEngine(
             sessionToken = effectiveSessionToken,
             senderName = senderName,
             filesById = sanitizedFiles.associateBy { it.transferId },
-            destinationTreeUri = settings.downloadTreeUri
+            destinationTreeUri = settings?.downloadTreeUri
         )
 
         val resumeOffsets = JSONObject()
@@ -317,6 +346,7 @@ class TcpTransferEngine(
             sanitizedName = manifest.fileName,
             sha256Prefix = manifest.sha256
         )
+        runCatching { stagingFile.parentFile?.mkdirs() }
 
         var totalWritten = offset
         val startNs = System.nanoTime()
@@ -329,6 +359,8 @@ class TcpTransferEngine(
                 it.copy(
                     status = TransferStatus.IN_PROGRESS,
                     bytesTransferred = offset,
+                    speedBytesPerSec = 0.0,
+                    etaSeconds = -1L,
                     errorMessage = null
                 )
             }
@@ -364,9 +396,10 @@ class TcpTransferEngine(
                         val secs = max(elapsedNs / 1_000_000_000.0, 0.001)
                         val instantSpeed = bytesSinceTick / secs
                         smoothedSpeed = if (smoothedSpeed <= 0.0) instantSpeed else (0.4 * instantSpeed + 0.6 * smoothedSpeed)
-                        val eta = if (smoothedSpeed > 1.0) {
-                            ((manifest.sizeBytes - totalWritten) / smoothedSpeed).toLong().coerceAtLeast(0L)
-                        } else -1L
+                        val eta = Formatters.estimateEtaSeconds(
+                            remainingBytes = (manifest.sizeBytes - totalWritten).coerceAtLeast(0L),
+                            bytesPerSec = smoothedSpeed
+                        )
 
                         updateTransfer(transferId) {
                             it.copy(
@@ -404,7 +437,7 @@ class TcpTransferEngine(
                     )
                 }
                 if (failedItem != null) {
-                    historyRepository.recordTransfer(failedItem, 0.0)
+                    runCatching { historyRepository.recordTransfer(failedItem, 0.0) }
                 }
                 TcpProtocol.writeJsonFrame(
                     output,
@@ -434,7 +467,7 @@ class TcpTransferEngine(
                 )
             }
             if (completedItem != null) {
-                historyRepository.recordTransfer(completedItem, avgMbPerSec)
+                runCatching { historyRepository.recordTransfer(completedItem, avgMbPerSec) }
             }
 
             TcpProtocol.writeJsonFrame(
@@ -446,7 +479,7 @@ class TcpTransferEngine(
             val cancelledItem = updateAndGetTransfer(transferId) {
                 it.copy(status = TransferStatus.CANCELLED, speedBytesPerSec = 0.0, etaSeconds = -1L)
             }
-            if (cancelledItem != null) historyRepository.recordTransfer(cancelledItem, 0.0)
+            if (cancelledItem != null) runCatching { historyRepository.recordTransfer(cancelledItem, 0.0) }
         } catch (ex: Exception) {
             // Preserve staging .part file on network drop so transfer is resumable!
             val status = if (userCancelledIds.contains(transferId)) {
@@ -464,7 +497,7 @@ class TcpTransferEngine(
                     errorMessage = if (status == TransferStatus.CANCELLED) null else (ex.message ?: "Connection interrupted")
                 )
             }
-            if (item != null) historyRepository.recordTransfer(item, 0.0)
+            if (item != null) runCatching { historyRepository.recordTransfer(item, 0.0) }
         } finally {
             activeSockets.remove(transferId)
             runCatching { client.close() }
@@ -479,7 +512,7 @@ class TcpTransferEngine(
             val item = updateAndGetTransfer(transferId) {
                 it.copy(status = TransferStatus.CANCELLED, speedBytesPerSec = 0.0, etaSeconds = -1L)
             }
-            if (item != null) historyRepository.recordTransfer(item, 0.0)
+            if (item != null) runCatching { historyRepository.recordTransfer(item, 0.0) }
         }
     }
 
@@ -537,6 +570,8 @@ class TcpTransferEngine(
         engineScope.launch {
             val resetItem = cached.copy(
                 status = TransferStatus.AWAITING_APPROVAL,
+                speedBytesPerSec = 0.0,
+                etaSeconds = -1L,
                 errorMessage = null
             )
             upsertTransferItem(resetItem)
@@ -557,8 +592,20 @@ class TcpTransferEngine(
         targetPort: Int,
         sessionToken: String
     ) {
-        val settings = settingsRepository.settings.first()
-        val concurrencyLimit = settings.maxConcurrentTransfers.coerceIn(1, 4)
+        val safeHost = targetHost.trim()
+        val safePort = if (targetPort in 1..65535) targetPort else TcpProtocol.DEFAULT_PORT
+        if (safeHost.isBlank()) {
+            for (item in items) {
+                val failed = updateAndGetTransfer(item.transferId) {
+                    it.copy(status = TransferStatus.FAILED, errorMessage = "Invalid target host address")
+                }
+                if (failed != null) runCatching { historyRepository.recordTransfer(failed, 0.0) }
+            }
+            return
+        }
+
+        val settings = runCatching { settingsRepository.settings.first() }.getOrNull()
+        val concurrencyLimit = (settings?.maxConcurrentTransfers ?: 2).coerceIn(1, 4)
 
         // Compute SHA-256 digests streaming before handshake
         val manifests = mutableListOf<IncomingFileManifest>()
@@ -573,7 +620,7 @@ class TcpTransferEngine(
                 val failed = updateAndGetTransfer(item.transferId) {
                     it.copy(status = TransferStatus.FAILED, errorMessage = "Failed reading file: ${ex.message}")
                 }
-                if (failed != null) historyRepository.recordTransfer(failed, 0.0)
+                if (failed != null) runCatching { historyRepository.recordTransfer(failed, 0.0) }
                 continue
             }
             val updated = item.copy(expectedSha256 = sha)
@@ -598,13 +645,13 @@ class TcpTransferEngine(
             Socket().use { controlSocket ->
                 controlSocket.tcpNoDelay = true
                 controlSocket.soTimeout = 95_000
-                controlSocket.connect(InetSocketAddress(targetHost, targetPort), 10_000)
+                controlSocket.connect(InetSocketAddress(safeHost, safePort), 10_000)
                 val out = DataOutputStream(BufferedOutputStream(controlSocket.getOutputStream()))
                 val input = DataInputStream(BufferedInputStream(controlSocket.getInputStream()))
                 val request = TcpProtocol.buildHandshakeRequest(
                     sessionId = sessionId,
                     sessionToken = sessionToken,
-                    senderName = settings.deviceName,
+                    senderName = settings?.deviceName ?: "Android Device",
                     senderDeviceId = securityManager.getLocalDeviceId(),
                     files = manifests
                 )
@@ -619,7 +666,7 @@ class TcpTransferEngine(
                         errorMessage = "Handshake failed: ${ex.message ?: "Peer unreachable"}"
                     )
                 }
-                if (failed != null) historyRepository.recordTransfer(failed, 0.0)
+                if (failed != null) runCatching { historyRepository.recordTransfer(failed, 0.0) }
             }
             return
         }
@@ -630,7 +677,7 @@ class TcpTransferEngine(
                 val failed = updateAndGetTransfer(item.transferId) {
                     it.copy(status = TransferStatus.FAILED, errorMessage = reason)
                 }
-                if (failed != null) historyRepository.recordTransfer(failed, 0.0)
+                if (failed != null) runCatching { historyRepository.recordTransfer(failed, 0.0) }
             }
             return
         }
@@ -639,30 +686,35 @@ class TcpTransferEngine(
         val resumeOffsetsJson = handshakeResponse.optJSONObject("resumeOffsets") ?: JSONObject()
 
         val semaphore = Semaphore(concurrencyLimit)
-        coroutineScope {
+        supervisorScope {
             itemsWithHash.map { item ->
                 async {
                     val job = coroutineContext[Job]
                     if (job != null) activeJobs[item.transferId] = job
-                    val resumeOffset = resumeOffsetsJson.optLong(item.transferId, 0L).coerceAtLeast(0L)
-                    updateTransfer(item.transferId) {
-                        it.copy(
-                            status = TransferStatus.QUEUED,
-                            bytesTransferred = resumeOffset,
-                            sessionToken = approvedToken
-                        )
+                    try {
+                        val resumeOffset = resumeOffsetsJson.optLong(item.transferId, 0L).coerceAtLeast(0L)
+                        updateTransfer(item.transferId) {
+                            it.copy(
+                                status = TransferStatus.QUEUED,
+                                bytesTransferred = resumeOffset,
+                                sessionToken = approvedToken
+                            )
+                        }
+                        semaphore.withPermit {
+                            streamSingleFile(
+                                item = item.copy(sessionToken = approvedToken),
+                                targetHost = safeHost,
+                                targetPort = safePort,
+                                resumeOffset = resumeOffset
+                            )
+                        }
+                    } finally {
+                        activeJobs.remove(item.transferId)
                     }
-                    semaphore.withPermit {
-                        streamSingleFile(
-                            item = item.copy(sessionToken = approvedToken),
-                            targetHost = targetHost,
-                            targetPort = targetPort,
-                            resumeOffset = resumeOffset
-                        )
-                    }
-                    activeJobs.remove(item.transferId)
                 }
-            }.awaitAll()
+            }.forEach { deferred ->
+                runCatching { deferred.await() }
+            }
         }
     }
 
@@ -711,6 +763,8 @@ class TcpTransferEngine(
                 it.copy(
                     status = TransferStatus.IN_PROGRESS,
                     bytesTransferred = resumeOffset,
+                    speedBytesPerSec = 0.0,
+                    etaSeconds = -1L,
                     errorMessage = null
                 )
             }
@@ -740,9 +794,10 @@ class TcpTransferEngine(
                         val secs = max(elapsedNs / 1_000_000_000.0, 0.001)
                         val instantSpeed = bytesSinceTick / secs
                         smoothedSpeed = if (smoothedSpeed <= 0.0) instantSpeed else (0.4 * instantSpeed + 0.6 * smoothedSpeed)
-                        val eta = if (smoothedSpeed > 1.0) {
-                            ((item.totalBytes - bytesSent) / smoothedSpeed).toLong().coerceAtLeast(0L)
-                        } else -1L
+                        val eta = Formatters.estimateEtaSeconds(
+                            remainingBytes = (item.totalBytes - bytesSent).coerceAtLeast(0L),
+                            bytesPerSec = smoothedSpeed
+                        )
 
                         updateTransfer(item.transferId) {
                             it.copy(
@@ -773,7 +828,7 @@ class TcpTransferEngine(
                 val failedItem = updateAndGetTransfer(item.transferId) {
                     it.copy(status = TransferStatus.FAILED, errorMessage = err, speedBytesPerSec = 0.0)
                 }
-                if (failedItem != null) historyRepository.recordTransfer(failedItem, 0.0)
+                if (failedItem != null) runCatching { historyRepository.recordTransfer(failedItem, 0.0) }
                 return
             }
 
@@ -789,7 +844,7 @@ class TcpTransferEngine(
                     etaSeconds = 0L
                 )
             }
-            if (completedItem != null) historyRepository.recordTransfer(completedItem, avgMbPerSec)
+            if (completedItem != null) runCatching { historyRepository.recordTransfer(completedItem, avgMbPerSec) }
         } catch (_: PausedException) {
             updateTransfer(item.transferId) {
                 it.copy(
@@ -804,7 +859,7 @@ class TcpTransferEngine(
             val cancelled = updateAndGetTransfer(item.transferId) {
                 it.copy(status = TransferStatus.CANCELLED, speedBytesPerSec = 0.0, etaSeconds = -1L)
             }
-            if (cancelled != null) historyRepository.recordTransfer(cancelled, 0.0)
+            if (cancelled != null) runCatching { historyRepository.recordTransfer(cancelled, 0.0) }
         } catch (ex: Exception) {
             val status = when {
                 userCancelledIds.contains(item.transferId) -> TransferStatus.CANCELLED
@@ -825,7 +880,7 @@ class TcpTransferEngine(
                 )
             }
             if (updated != null && status != TransferStatus.PAUSED) {
-                historyRepository.recordTransfer(updated, 0.0)
+                runCatching { historyRepository.recordTransfer(updated, 0.0) }
             }
         } finally {
             activeSockets.remove(item.transferId)
@@ -862,7 +917,7 @@ class TcpTransferEngine(
             val cancelled = updateAndGetTransfer(transferId) {
                 it.copy(status = TransferStatus.CANCELLED, speedBytesPerSec = 0.0, etaSeconds = -1L)
             }
-            if (cancelled != null) historyRepository.recordTransfer(cancelled, 0.0)
+            if (cancelled != null) runCatching { historyRepository.recordTransfer(cancelled, 0.0) }
         }
     }
 

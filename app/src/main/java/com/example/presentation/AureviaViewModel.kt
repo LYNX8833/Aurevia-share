@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.AureviaApp
+import com.example.AureviaContainer
 import com.example.database.TransferHistoryEntity
 import com.example.discovery.WifiDirectDiscoveryManager
 import com.example.domain.model.ActiveTransferItem
@@ -18,6 +19,7 @@ import com.example.domain.model.PeerDevice
 import com.example.domain.model.QrPairingPayload
 import com.example.networking.TcpProtocol
 import com.example.transfer.TransferForegroundService
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -25,6 +27,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -40,7 +43,11 @@ data class PairedTarget(
 
 class AureviaViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val container = (application as AureviaApp).container
+    private val vmExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        _uiMessages.tryEmit(throwable.message ?: "Unexpected background error")
+    }
+
+    private val container = (application as? AureviaApp)?.container ?: AureviaContainer(application)
     private val discoveryManager = container.discoveryManager
     private val transferEngine = container.transferEngine
     private val storageRepository = container.storageRepository
@@ -49,6 +56,7 @@ class AureviaViewModel(application: Application) : AndroidViewModel(application)
     private val securityManager = container.securityManager
 
     val settings: StateFlow<AppSettings> = settingsRepository.settings
+        .catch { emit(AppSettings(deviceName = "Android Device")) }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
@@ -63,9 +71,11 @@ class AureviaViewModel(application: Application) : AndroidViewModel(application)
     val listeningPort: StateFlow<Int> = transferEngine.listeningPort
 
     val allHistory: StateFlow<List<TransferHistoryEntity>> = historyRepository.allHistory
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recentHistory: StateFlow<List<TransferHistoryEntity>> = historyRepository.recentHistory(4)
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _selectedFiles = MutableStateFlow<List<FileSelectionItem>>(emptyList())
@@ -92,28 +102,41 @@ class AureviaViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         discoveryManager.register()
-        viewModelScope.launch {
-            discoveryManager.events.collect { msg ->
-                _uiMessages.tryEmit(msg)
-            }
-        }
-        viewModelScope.launch {
-            connectionStatus.collect { status ->
-                val goIp = status.groupOwnerAddress
-                if (!goIp.isNullOrBlank() && !status.isGroupOwner) {
-                    val peerName = status.connectedPeerName ?: "Wi-Fi Direct Host"
-                    _pairedTarget.compareAndSet(
-                        null,
-                        PairedTarget(
-                            deviceName = peerName,
-                            deviceId = status.connectedPeerAddress.orEmpty(),
-                            hostIp = goIp,
-                            port = TcpProtocol.DEFAULT_PORT,
-                            sessionToken = ""
-                        )
-                    )
+        viewModelScope.launch(vmExceptionHandler) {
+            discoveryManager.events
+                .catch { }
+                .collect { msg ->
+                    _uiMessages.tryEmit(msg)
                 }
-            }
+        }
+        viewModelScope.launch(vmExceptionHandler) {
+            combine(connectionStatus, listeningPort) { status, port -> status to port }
+                .catch { }
+                .collect { (status, port) ->
+                    val goIp = status.groupOwnerAddress
+                    if (!goIp.isNullOrBlank() && !status.isGroupOwner) {
+                        val peerName = status.connectedPeerName ?: "Wi-Fi Direct Host"
+                        _pairedTarget.compareAndSet(
+                            null,
+                            PairedTarget(
+                                deviceName = peerName,
+                                deviceId = status.connectedPeerAddress.orEmpty(),
+                                hostIp = goIp,
+                                port = TcpProtocol.DEFAULT_PORT,
+                                sessionToken = ""
+                            )
+                        )
+                    }
+                    val bestIp = status.localIpAddress
+                        ?: WifiDirectDiscoveryManager.resolveLocalIpv4Address()
+                        ?: goIp
+                    _activeQrPayload.update { current ->
+                        current?.copy(
+                            hostIp = bestIp ?: current.hostIp,
+                            port = port
+                        )
+                    }
+                }
         }
     }
 
@@ -206,23 +229,31 @@ class AureviaViewModel(application: Application) : AndroidViewModel(application)
         _uiMessages.tryEmit("Target set to $cleaned:$port")
     }
 
+    fun showMessage(message: String) {
+        _uiMessages.tryEmit(message)
+    }
+
     fun addFilesFromUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
-            val resolved = storageRepository.resolveFilesFromUris(uris)
-            _selectedFiles.update { existing ->
-                val existingUris = existing.map { it.uri }.toSet()
-                existing + resolved.filterNot { it.uri in existingUris }
-            }
+        viewModelScope.launch(vmExceptionHandler) {
+            val resolved = runCatching { storageRepository.resolveFilesFromUris(uris) }
+                .onFailure { _uiMessages.tryEmit("Unable to access one or more selected files") }
+                .getOrDefault(emptyList())
             if (resolved.isNotEmpty()) {
+                _selectedFiles.update { existing ->
+                    val existingUris = existing.map { it.uri }.toSet()
+                    existing + resolved.filterNot { it.uri in existingUris }
+                }
                 _uiMessages.tryEmit("Added ${resolved.size} file(s) to send queue")
             }
         }
     }
 
     fun addFolderFromTreeUri(treeUri: Uri) {
-        viewModelScope.launch {
-            val resolved = storageRepository.resolveFilesFromTreeUri(treeUri)
+        viewModelScope.launch(vmExceptionHandler) {
+            val resolved = runCatching { storageRepository.resolveFilesFromTreeUri(treeUri) }
+                .onFailure { _uiMessages.tryEmit("Unable to read selected folder") }
+                .getOrDefault(emptyList())
             _selectedFiles.update { existing ->
                 val existingUris = existing.map { it.uri }.toSet()
                 existing + resolved.filterNot { it.uri in existingUris }
@@ -288,47 +319,51 @@ class AureviaViewModel(application: Application) : AndroidViewModel(application)
     fun clearFinishedTransfers() = transferEngine.clearFinishedTransfers()
 
     fun deleteHistoryItem(id: String) {
-        viewModelScope.launch { historyRepository.deleteRecord(id) }
+        viewModelScope.launch(vmExceptionHandler) { historyRepository.deleteRecord(id) }
     }
 
     fun clearHistory() {
-        viewModelScope.launch { historyRepository.clearHistory() }
+        viewModelScope.launch(vmExceptionHandler) { historyRepository.clearHistory() }
     }
 
     fun updateDeviceName(name: String) {
-        viewModelScope.launch { settingsRepository.updateDeviceName(name) }
+        viewModelScope.launch(vmExceptionHandler) { settingsRepository.updateDeviceName(name) }
     }
 
     fun updateDownloadDestination(treeUri: Uri?) {
-        viewModelScope.launch {
-            if (treeUri == null) {
-                settingsRepository.updateDownloadDestination(null, "App Private Vault (Internal)")
-            } else {
-                storageRepository.persistTreePermission(treeUri)
-                val label = storageRepository.getFolderDisplayName(treeUri)
-                settingsRepository.updateDownloadDestination(treeUri.toString(), label)
+        viewModelScope.launch(vmExceptionHandler) {
+            runCatching {
+                if (treeUri == null) {
+                    settingsRepository.updateDownloadDestination(null, "App Private Vault (Internal)")
+                } else {
+                    storageRepository.persistTreePermission(treeUri)
+                    val label = storageRepository.getFolderDisplayName(treeUri)
+                    settingsRepository.updateDownloadDestination(treeUri.toString(), label)
+                }
+            }.onFailure {
+                _uiMessages.tryEmit("Could not update download folder")
             }
         }
     }
 
     fun updateAppearanceMode(mode: AppearanceMode) {
-        viewModelScope.launch { settingsRepository.updateAppearanceMode(mode) }
+        viewModelScope.launch(vmExceptionHandler) { settingsRepository.updateAppearanceMode(mode) }
     }
 
     fun updateAutoAcceptTrusted(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.updateAutoAcceptTrusted(enabled) }
+        viewModelScope.launch(vmExceptionHandler) { settingsRepository.updateAutoAcceptTrusted(enabled) }
     }
 
     fun updateTransferNotifications(enabled: Boolean) {
-        viewModelScope.launch { settingsRepository.updateTransferNotifications(enabled) }
+        viewModelScope.launch(vmExceptionHandler) { settingsRepository.updateTransferNotifications(enabled) }
     }
 
     fun updateMaxConcurrency(limit: Int) {
-        viewModelScope.launch { settingsRepository.updateMaxConcurrency(limit) }
+        viewModelScope.launch(vmExceptionHandler) { settingsRepository.updateMaxConcurrency(limit) }
     }
 
     fun removeTrustedDevice(deviceId: String) {
-        viewModelScope.launch { settingsRepository.removeTrustedDevice(deviceId) }
+        viewModelScope.launch(vmExceptionHandler) { settingsRepository.removeTrustedDevice(deviceId) }
     }
 
     override fun onCleared() {

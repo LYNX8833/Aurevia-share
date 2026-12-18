@@ -70,16 +70,21 @@ object TcpProtocol {
         }
     }
 
-    fun parseFilesArray(jsonArray: JSONArray): List<IncomingFileManifest> {
+    fun parseFilesArray(jsonArray: JSONArray?): List<IncomingFileManifest> {
+        if (jsonArray == null) return emptyList()
         val list = mutableListOf<IncomingFileManifest>()
         for (i in 0 until jsonArray.length()) {
-            val obj = jsonArray.getJSONObject(i)
+            val obj = jsonArray.optJSONObject(i) ?: continue
+            val transferId = obj.optString("transferId").takeIf { it.isNotBlank() } ?: continue
+            val fileName = obj.optString("fileName").takeIf { it.isNotBlank() } ?: continue
+            val sizeBytes = obj.optLong("sizeBytes", -1L)
+            if (sizeBytes < 0L) continue
             list.add(
                 IncomingFileManifest(
-                    transferId = obj.getString("transferId"),
-                    fileName = obj.getString("fileName"),
+                    transferId = transferId,
+                    fileName = fileName,
                     mimeType = obj.optString("mimeType", "application/octet-stream"),
-                    sizeBytes = obj.getLong("sizeBytes"),
+                    sizeBytes = sizeBytes,
                     sha256 = obj.optString("sha256", "")
                 )
             )

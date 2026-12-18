@@ -7,6 +7,7 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.AppearanceMode
 
@@ -36,7 +37,7 @@ private val AureviaDarkColorScheme = darkColorScheme(
 private val AureviaLightColorScheme = lightColorScheme(
     primary = AureviaElectricBlueDeep,
     onPrimary = AureviaWhite,
-    primaryContainer = ColorTokens.LightPrimaryContainer,
+    primaryContainer = Color(0xFFD8E7FF),
     onPrimaryContainer = AureviaDeepNavy,
     secondary = AureviaElectricBlue,
     onSecondary = AureviaWhite,
@@ -51,23 +52,17 @@ private val AureviaLightColorScheme = lightColorScheme(
     surfaceVariant = AureviaIceContainer,
     onSurfaceVariant = AureviaGraphiteLight,
     outline = AureviaBorderLight,
-    outlineVariant = ColorTokens.LightOutlineVariant,
+    outlineVariant = Color(0xFFE2E8F0),
     error = AureviaError,
     onError = AureviaWhite
 )
 
-private object ColorTokens {
-    val LightPrimaryContainer = androidx.compose.ui.graphics.Color(0xFFD6E6FF)
-    val LightOutlineVariant = androidx.compose.ui.graphics.Color(0xFFE2E8F0)
-}
-
-// Sharp, architectural corners — avoiding excessive rounded generic cards
 val AureviaShapes = Shapes(
-    extraSmall = RoundedCornerShape(4.dp),
-    small = RoundedCornerShape(6.dp),
-    medium = RoundedCornerShape(10.dp),
-    large = RoundedCornerShape(14.dp),
-    extraLarge = RoundedCornerShape(18.dp)
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(18.dp),
+    extraLarge = RoundedCornerShape(24.dp)
 )
 
 @Composable

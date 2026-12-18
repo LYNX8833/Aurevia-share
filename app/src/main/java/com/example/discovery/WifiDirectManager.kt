@@ -48,13 +48,17 @@ interface PeerDiscoveryManager {
 }
 
 class WifiDirectDiscoveryManager(
-    private val context: Context
+    context: Context
 ) : PeerDiscoveryManager {
 
-    private val wifiP2pManager: WifiP2pManager? =
-        context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+    private val appContext: Context = context.applicationContext
+
+    private val wifiP2pManager: WifiP2pManager? = runCatching {
+        appContext.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+    }.getOrNull()
 
     private var channel: WifiP2pManager.Channel? = null
+    @Volatile
     private var isRegistered = false
 
     private val _peers = MutableStateFlow<List<PeerDevice>>(emptyList())
@@ -79,10 +83,14 @@ class WifiDirectDiscoveryManager(
     }
 
     private val peerListListener = WifiP2pManager.PeerListListener { peerList ->
-        val mapped = peerList.deviceList.map { device ->
+        val rawDevices = peerList?.deviceList.orEmpty()
+        val mapped = rawDevices.mapNotNull { device ->
+            if (device == null) return@mapNotNull null
+            val safeName = device.deviceName?.takeIf { it.isNotBlank() } ?: "Android Device"
+            val safeAddress = device.deviceAddress?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             PeerDevice(
-                deviceName = device.deviceName.ifBlank { "Android Device" },
-                deviceAddress = device.deviceAddress.orEmpty(),
+                deviceName = safeName,
+                deviceAddress = safeAddress,
                 availability = mapStatus(device.status),
                 primaryDeviceType = device.primaryDeviceType.orEmpty(),
                 isGroupOwner = device.isGroupOwner
@@ -137,8 +145,9 @@ class WifiDirectDiscoveryManager(
 
     private val receiver = object : BroadcastReceiver() {
         @SuppressLint("MissingPermission")
-        override fun onReceive(ctx: Context, intent: Intent) {
-            when (intent.action) {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            when (action) {
                 WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION -> {
                     val state = intent.getIntExtra(
                         WifiP2pManager.EXTRA_WIFI_STATE,
@@ -162,17 +171,19 @@ class WifiDirectDiscoveryManager(
                 }
 
                 WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
-                    val isConnected = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        val p2pInfo = intent.getParcelableExtra(
-                            WifiP2pManager.EXTRA_WIFI_P2P_INFO,
-                            WifiP2pInfo::class.java
-                        )
-                        p2pInfo?.groupFormed == true
-                    } else {
-                        @Suppress("DEPRECATION")
-                        val netInfo = intent.getParcelableExtra<NetworkInfo>(WifiP2pManager.EXTRA_NETWORK_INFO)
-                        netInfo?.isConnected == true
-                    }
+                    val isConnected = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val p2pInfo = intent.getParcelableExtra(
+                                WifiP2pManager.EXTRA_WIFI_P2P_INFO,
+                                WifiP2pInfo::class.java
+                            )
+                            p2pInfo?.groupFormed == true
+                        } else {
+                            @Suppress("DEPRECATION")
+                            val netInfo = intent.getParcelableExtra<NetworkInfo>(WifiP2pManager.EXTRA_NETWORK_INFO)
+                            netInfo?.isConnected == true
+                        }
+                    }.getOrDefault(false)
 
                     if (isConnected && hasRequiredPermissions()) {
                         channel?.let { ch ->
@@ -195,15 +206,17 @@ class WifiDirectDiscoveryManager(
                 }
 
                 WifiP2pManager.WIFI_P2P_THIS_DEVICE_CHANGED_ACTION -> {
-                    val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        intent.getParcelableExtra(
-                            WifiP2pManager.EXTRA_WIFI_P2P_DEVICE,
-                            WifiP2pDevice::class.java
-                        )
-                    } else {
-                        @Suppress("DEPRECATION")
-                        intent.getParcelableExtra(WifiP2pManager.EXTRA_WIFI_P2P_DEVICE)
-                    }
+                    val device = runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            intent.getParcelableExtra(
+                                WifiP2pManager.EXTRA_WIFI_P2P_DEVICE,
+                                WifiP2pDevice::class.java
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(WifiP2pManager.EXTRA_WIFI_P2P_DEVICE)
+                        }
+                    }.getOrNull()
                     device?.deviceAddress?.takeIf { it.isNotBlank() && it != "02:00:00:00:00:00" }?.let {
                         _localP2pMac.value = it
                     }
@@ -224,34 +237,53 @@ class WifiDirectDiscoveryManager(
             }
             return
         }
-        channel = mgr.initialize(context, Looper.getMainLooper(), null)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(receiver, intentFilter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            context.registerReceiver(receiver, intentFilter)
+        channel = runCatching {
+            mgr.initialize(appContext, Looper.getMainLooper()) {
+                if (isRegistered) {
+                    channel = runCatching {
+                        mgr.initialize(appContext, Looper.getMainLooper(), null)
+                    }.getOrNull()
+                }
+            }
+        }.getOrNull()
+
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(receiver, intentFilter, Context.RECEIVER_EXPORTED)
+            } else {
+                appContext.registerReceiver(receiver, intentFilter)
+            }
+            isRegistered = true
+        }.onFailure {
+            _events.tryEmit("Unable to register Wi-Fi Direct receiver")
         }
-        isRegistered = true
         refreshLocalIp()
     }
 
     override fun unregister() {
         if (!isRegistered) return
-        runCatching { context.unregisterReceiver(receiver) }
         isRegistered = false
+        runCatching { appContext.unregisterReceiver(receiver) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            runCatching { channel?.close() }
+        }
+        channel = null
     }
 
     override fun hasRequiredPermissions(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.NEARBY_WIFI_DEVICES
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACCESS_FINE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
-        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.NEARBY_WIFI_DEVICES
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }.getOrDefault(false)
     }
 
     @SuppressLint("MissingPermission")
@@ -274,19 +306,26 @@ class WifiDirectDiscoveryManager(
             it.copy(state = ConnectionState.DISCOVERING, statusDetail = "Scanning nearby Wi-Fi Direct devices...")
         }
 
-        mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() {
-                _events.tryEmit("Peer discovery started")
-            }
-
-            override fun onFailure(reason: Int) {
-                val msg = reasonMessage(reason)
-                _connectionStatus.update {
-                    it.copy(state = ConnectionState.ERROR, statusDetail = "Discovery failed: $msg")
+        runCatching {
+            mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    _events.tryEmit("Peer discovery started")
                 }
-                _events.tryEmit("Discovery failed: $msg")
+
+                override fun onFailure(reason: Int) {
+                    val msg = reasonMessage(reason)
+                    _connectionStatus.update {
+                        it.copy(state = ConnectionState.ERROR, statusDetail = "Discovery failed: $msg")
+                    }
+                    _events.tryEmit("Discovery failed: $msg")
+                }
+            })
+        }.onFailure { ex ->
+            _connectionStatus.update {
+                it.copy(state = ConnectionState.ERROR, statusDetail = ex.message ?: "Discovery unavailable")
             }
-        })
+            _events.tryEmit("Unable to start Wi-Fi Direct discovery")
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -294,21 +333,24 @@ class WifiDirectDiscoveryManager(
         val mgr = wifiP2pManager ?: return
         val ch = channel ?: return
         if (!hasRequiredPermissions()) return
-        mgr.stopPeerDiscovery(ch, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() {
-                _connectionStatus.update {
-                    if (it.state == ConnectionState.DISCOVERING) {
-                        it.copy(state = ConnectionState.IDLE, statusDetail = "Discovery paused")
-                    } else it
+        runCatching {
+            mgr.stopPeerDiscovery(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    _connectionStatus.update {
+                        if (it.state == ConnectionState.DISCOVERING) {
+                            it.copy(state = ConnectionState.IDLE, statusDetail = "Discovery paused")
+                        } else it
+                    }
                 }
-            }
 
-            override fun onFailure(reason: Int) = Unit
-        })
+                override fun onFailure(reason: Int) = Unit
+            })
+        }
     }
 
     @SuppressLint("MissingPermission")
     override fun connectToPeer(deviceAddress: String) {
+        if (deviceAddress.isBlank()) return
         val mgr = wifiP2pManager ?: return
         val ch = channel ?: return
         if (!hasRequiredPermissions()) {
@@ -320,6 +362,7 @@ class WifiDirectDiscoveryManager(
         val config = WifiP2pConfig().apply {
             this.deviceAddress = deviceAddress
             wps.setup = WpsInfo.PBC
+            groupOwnerIntent = 0
         }
 
         _connectionStatus.update {
@@ -331,19 +374,26 @@ class WifiDirectDiscoveryManager(
             )
         }
 
-        mgr.connect(ch, config, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() {
-                _events.tryEmit("Connection invitation sent to $peerName")
-            }
-
-            override fun onFailure(reason: Int) {
-                val msg = reasonMessage(reason)
-                _connectionStatus.update {
-                    it.copy(state = ConnectionState.ERROR, statusDetail = "Connection failed: $msg")
+        runCatching {
+            mgr.connect(ch, config, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    _events.tryEmit("Connection invitation sent to $peerName")
                 }
-                _events.tryEmit("Connection to $peerName failed: $msg")
+
+                override fun onFailure(reason: Int) {
+                    val msg = reasonMessage(reason)
+                    _connectionStatus.update {
+                        it.copy(state = ConnectionState.ERROR, statusDetail = "Connection failed: $msg")
+                    }
+                    _events.tryEmit("Connection to $peerName failed: $msg")
+                }
+            })
+        }.onFailure { ex ->
+            _connectionStatus.update {
+                it.copy(state = ConnectionState.ERROR, statusDetail = ex.message ?: "Connection failed")
             }
-        })
+            _events.tryEmit("Unable to initiate connection to $peerName")
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -354,18 +404,20 @@ class WifiDirectDiscoveryManager(
             _events.tryEmit("Permission required to create Wi-Fi Direct group")
             return
         }
-        mgr.createGroup(ch, object : WifiP2pManager.ActionListener {
-            override fun onSuccess() {
-                _events.tryEmit("Wi-Fi Direct receiving group created")
-                if (hasRequiredPermissions()) {
-                    runCatching { mgr.requestConnectionInfo(ch, connectionInfoListener) }
+        runCatching {
+            mgr.createGroup(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    _events.tryEmit("Wi-Fi Direct receiving group created")
+                    if (hasRequiredPermissions()) {
+                        runCatching { mgr.requestConnectionInfo(ch, connectionInfoListener) }
+                    }
                 }
-            }
 
-            override fun onFailure(reason: Int) {
-                _events.tryEmit("Group create info: ${reasonMessage(reason)}")
-            }
-        })
+                override fun onFailure(reason: Int) {
+                    _events.tryEmit("Group create info: ${reasonMessage(reason)}")
+                }
+            })
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -438,8 +490,8 @@ class WifiDirectDiscoveryManager(
                 val candidates = mutableListOf<Pair<Int, String>>()
                 for (iface in interfaces) {
                     if (!iface.isUp || iface.isLoopback) continue
-                    val name = iface.name.lowercase()
-                    val addrs = iface.inetAddresses.toList()
+                    val name = iface.name.orEmpty().lowercase()
+                    val addrs = iface.inetAddresses?.toList().orEmpty()
                     for (addr in addrs) {
                         if (addr is Inet4Address && !addr.isLoopbackAddress) {
                             val ip = addr.hostAddress ?: continue

@@ -1,9 +1,9 @@
 package com.example.presentation.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,12 +52,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.AppSettings
 import com.example.domain.model.AppearanceMode
-import com.example.presentation.components.SectionHeader
 import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    onBack: () -> Unit,
     onUpdateDeviceName: (String) -> Unit,
     onUpdateDownloadDestination: (Uri?) -> Unit,
     onUpdateAppearance: (AppearanceMode) -> Unit,
@@ -65,6 +67,8 @@ fun SettingsScreen(
     onRemoveTrustedDevice: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    BackHandler(onBack = onBack)
+
     var showNameDialog by remember { mutableStateOf(false) }
 
     val destinationLauncher = rememberLauncherForActivityResult(
@@ -110,104 +114,117 @@ fun SettingsScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            SectionHeader(
-                title = "Settings",
-                subtitle = "Aurevia Share preferences & security controls"
-            )
-        }
-
-        // Device Name
-        item {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("settings_back_button")
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Badge,
-                            contentDescription = "Device Name",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Column {
-                            Text("Device Name", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = settings.deviceName,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = { showNameDialog = true },
-                        modifier = Modifier.testTag("edit_device_name_button")
-                    ) {
-                        Text("Edit")
-                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back"
+                    )
+                }
+                Column {
+                    Text("Settings", style = MaterialTheme.typography.headlineMedium)
+                    Text(
+                        text = "Aurevia Share preferences & security",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
 
-        // Download Destination
+        // Identity & Storage Group
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Column {
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Folder,
-                            contentDescription = "Download destination",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Download Destination", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = settings.downloadFolderLabel,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Badge,
+                                contentDescription = "Device Name",
+                                tint = MaterialTheme.colorScheme.primary
                             )
+                            Column {
+                                Text("Device Name", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = settings.deviceName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        TextButton(
+                            onClick = { showNameDialog = true },
+                            modifier = Modifier.testTag("edit_device_name_button")
+                        ) {
+                            Text("Edit")
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = { destinationLauncher.launch(null) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("choose_folder_button")
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text("Choose SAF Folder")
+                            Icon(
+                                imageVector = Icons.Default.Folder,
+                                contentDescription = "Download destination",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Download Destination", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = settings.downloadFolderLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
-                        if (settings.downloadTreeUri != null) {
-                            TextButton(
-                                onClick = { onUpdateDownloadDestination(null) },
-                                modifier = Modifier.height(48.dp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = { runCatching { destinationLauncher.launch(null) } },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("choose_folder_button")
                             ) {
-                                Text("Use Private Vault")
+                                Text("Choose Folder")
+                            }
+                            if (settings.downloadTreeUri != null) {
+                                TextButton(
+                                    onClick = { onUpdateDownloadDestination(null) },
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text("Private Vault")
+                                }
                             }
                         }
                     }
@@ -219,7 +236,6 @@ fun SettingsScreen(
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -236,7 +252,7 @@ fun SettingsScreen(
                             contentDescription = "Appearance",
                             tint = MaterialTheme.colorScheme.primary
                         )
-                        Text("Appearance", style = MaterialTheme.typography.titleMedium)
+                        Text("Appearance", style = MaterialTheme.typography.titleSmall)
                     }
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                         AppearanceMode.entries.forEachIndexed { idx, mode ->
@@ -257,48 +273,53 @@ fun SettingsScreen(
             }
         }
 
-        // Transfer Concurrency & Notifications
+        // Performance & Notifications
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                Column {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Speed,
-                            contentDescription = "Concurrency limit",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Concurrent Transfer Streams: ${settings.maxConcurrentTransfers}",
-                                style = MaterialTheme.typography.titleMedium
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = "Concurrency limit",
+                                tint = MaterialTheme.colorScheme.primary
                             )
-                            Text(
-                                text = "Parallel TCP streams for batch file transfers",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Parallel Streams: ${settings.maxConcurrentTransfers}",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = "Concurrent TCP socket channels per batch",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
+                        Slider(
+                            value = settings.maxConcurrentTransfers.toFloat(),
+                            onValueChange = { onUpdateMaxConcurrency(it.roundToInt()) },
+                            valueRange = 1f..4f,
+                            steps = 2
+                        )
                     }
-                    Slider(
-                        value = settings.maxConcurrentTransfers.toFloat(),
-                        onValueChange = { onUpdateMaxConcurrency(it.roundToInt()) },
-                        valueRange = 1f..4f,
-                        steps = 2
-                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -313,9 +334,9 @@ fun SettingsScreen(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Column {
-                                Text("Transfer Notifications", style = MaterialTheme.typography.titleMedium)
+                                Text("Transfer Notifications", style = MaterialTheme.typography.titleSmall)
                                 Text(
-                                    text = "Show live foreground progress notifications",
+                                    text = "Foreground progress and completion alerts",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -331,11 +352,10 @@ fun SettingsScreen(
             }
         }
 
-        // Security & Automatic Acceptance
+        // Security & Trust
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -359,9 +379,9 @@ fun SettingsScreen(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Column {
-                                Text("Auto-Accept Trusted Devices", style = MaterialTheme.typography.titleMedium)
+                                Text("Auto-Accept Trusted Devices", style = MaterialTheme.typography.titleSmall)
                                 Text(
-                                    text = "Requires valid QR session token AND previously trusted peer",
+                                    text = "Requires verified QR token and trusted peer",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -376,6 +396,7 @@ fun SettingsScreen(
                     }
 
                     if (settings.trustedDeviceIds.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                         Text(
                             text = "Trusted Peer IDs (${settings.trustedDeviceIds.size})",
                             style = MaterialTheme.typography.labelMedium,
@@ -406,29 +427,13 @@ fun SettingsScreen(
             }
         }
 
-        // Security Architecture Footer
         item {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shape = MaterialTheme.shapes.medium,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "Aurevia Share • Aurevia Labs",
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    Text(
-                        text = "End-to-end SHA-256 checksum verification, constant-time session token validation, private vault isolation, and zero-RAM-buffering TCP streaming.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+            Text(
+                text = "Aurevia Share by Aurevia Labs • SHA-256 verified P2P streaming",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
         }
     }
 }

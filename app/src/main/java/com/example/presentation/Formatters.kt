@@ -29,6 +29,30 @@ object Formatters {
         return "${hours}h ${remMin}m"
     }
 
+    fun estimateEtaSeconds(remainingBytes: Long, bytesPerSec: Double): Long {
+        if (remainingBytes <= 0L) return 0L
+        if (bytesPerSec <= 1.0) return -1L
+        return kotlin.math.ceil(remainingBytes.toDouble() / bytesPerSec)
+            .toLong()
+            .coerceAtLeast(1L)
+    }
+
+    fun computeBatchEtaSeconds(transfers: List<com.example.domain.model.ActiveTransferItem>): Long {
+        val activeItems = transfers.filter {
+            it.status == com.example.domain.model.TransferStatus.IN_PROGRESS ||
+                it.status == com.example.domain.model.TransferStatus.QUEUED ||
+                it.status == com.example.domain.model.TransferStatus.AWAITING_APPROVAL ||
+                it.status == com.example.domain.model.TransferStatus.VERIFYING
+        }
+        if (activeItems.isEmpty()) return -1L
+        val remainingBytes = activeItems.sumOf { (it.totalBytes - it.bytesTransferred).coerceAtLeast(0L) }
+        if (remainingBytes == 0L) return 0L
+        val totalSpeedBytesPerSec = activeItems
+            .filter { it.status == com.example.domain.model.TransferStatus.IN_PROGRESS }
+            .sumOf { it.speedBytesPerSec }
+        return estimateEtaSeconds(remainingBytes, totalSpeedBytesPerSec)
+    }
+
     fun formatTimestamp(timestampMs: Long): String {
         val formatter = java.text.SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
         return formatter.format(java.util.Date(timestampMs))

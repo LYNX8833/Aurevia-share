@@ -23,7 +23,9 @@ abstract class AureviaDatabase : RoomDatabase() {
                     context.applicationContext,
                     AureviaDatabase::class.java,
                     "aurevia_share.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build().also { INSTANCE = it }
             }
         }
     }

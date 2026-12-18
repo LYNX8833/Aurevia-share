@@ -36,15 +36,17 @@ interface StorageRepository {
 }
 
 class AndroidStorageRepository(
-    private val context: Context,
+    context: Context,
     private val securityManager: SecurityManager
 ) : StorageRepository {
 
+    private val appContext: Context = context.applicationContext
+
     private val stagingDir: File
-        get() = File(context.filesDir, "aurevia_staging").apply { if (!exists()) mkdirs() }
+        get() = File(appContext.filesDir, "aurevia_staging").apply { if (!exists()) mkdirs() }
 
     private val privateVaultDir: File
-        get() = File(context.filesDir, "aurevia_vault").apply { if (!exists()) mkdirs() }
+        get() = File(appContext.filesDir, "aurevia_vault").apply { if (!exists()) mkdirs() }
 
     override suspend fun resolveFilesFromUris(uris: List<Uri>): List<FileSelectionItem> =
         withContext(Dispatchers.IO) {
@@ -54,8 +56,16 @@ class AndroidStorageRepository(
     override suspend fun resolveFilesFromTreeUri(treeUri: Uri): List<FileSelectionItem> =
         withContext(Dispatchers.IO) {
             val result = mutableListOf<FileSelectionItem>()
-            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-            enumerateTreeRecursive(treeUri, rootDocId, result, maxItems = 250)
+            val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+                ?: return@withContext emptyList()
+            enumerateTreeRecursive(
+                treeUri = treeUri,
+                parentDocId = rootDocId,
+                out = result,
+                visitedDocIds = mutableSetOf(),
+                depth = 0,
+                maxItems = 250
+            )
             result
         }
 
@@ -63,9 +73,11 @@ class AndroidStorageRepository(
         treeUri: Uri,
         parentDocId: String,
         out: MutableList<FileSelectionItem>,
+        visitedDocIds: MutableSet<String>,
+        depth: Int,
         maxItems: Int
     ) {
-        if (out.size >= maxItems) return
+        if (out.size >= maxItems || depth > 12 || !visitedDocIds.add(parentDocId)) return
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -74,20 +86,21 @@ class AndroidStorageRepository(
             DocumentsContract.Document.COLUMN_SIZE
         )
         runCatching {
-            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val sizeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
+            appContext.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                if (idCol < 0) return
+                val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
 
                 while (cursor.moveToNext() && out.size < maxItems) {
-                    val docId = cursor.getString(idCol)
-                    val name = cursor.getString(nameCol) ?: "file"
-                    val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
-                    val size = cursor.getLong(sizeCol)
+                    val docId = cursor.getString(idCol)?.takeIf { it.isNotBlank() } ?: continue
+                    val name = if (nameCol >= 0) cursor.getString(nameCol) ?: "file" else "file"
+                    val mime = if (mimeCol >= 0) cursor.getString(mimeCol) ?: "application/octet-stream" else "application/octet-stream"
+                    val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L
 
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        enumerateTreeRecursive(treeUri, docId, out, maxItems)
+                        enumerateTreeRecursive(treeUri, docId, out, visitedDocIds, depth + 1, maxItems)
                     } else if (size >= 0L) {
                         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                         out.add(
@@ -110,7 +123,7 @@ class AndroidStorageRepository(
         var displayName = "file_${System.currentTimeMillis()}"
         var sizeBytes = 0L
         runCatching {
-            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            appContext.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
@@ -125,12 +138,13 @@ class AndroidStorageRepository(
         }
         if (sizeBytes <= 0L) {
             runCatching {
-                context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
                     if (afd.length > 0L) sizeBytes = afd.length
                 }
             }
         }
-        val mimeType = context.contentResolver.getType(uri) ?: guessMimeFromName(displayName)
+        val mimeType = runCatching { appContext.contentResolver.getType(uri) }.getOrNull()
+            ?: guessMimeFromName(displayName)
         return FileSelectionItem(
             id = UUID.randomUUID().toString(),
             uri = uri,
@@ -142,7 +156,7 @@ class AndroidStorageRepository(
     }
 
     override suspend fun computeFileSha256(uri: Uri): String = withContext(Dispatchers.IO) {
-        context.contentResolver.openInputStream(uri)?.use { stream ->
+        openInputStream(uri)?.use { stream ->
             securityManager.computeSha256(stream)
         } ?: throw IllegalStateException("Cannot open input stream for $uri")
     }
@@ -183,10 +197,12 @@ class AndroidStorageRepository(
         destinationTreeUri: String?
     ): String = withContext(Dispatchers.IO) {
         if (!destinationTreeUri.isNullOrBlank()) {
-            val treeUri = Uri.parse(destinationTreeUri)
-            val savedSafUri = writeToSafTree(stagingFile, treeUri, sanitizedName, mimeType)
+            val savedSafUri = runCatching {
+                val treeUri = Uri.parse(destinationTreeUri)
+                writeToSafTree(stagingFile, treeUri, sanitizedName, mimeType)
+            }.getOrNull()
             if (savedSafUri != null) {
-                stagingFile.delete()
+                runCatching { stagingFile.delete() }
                 return@withContext savedSafUri.toString()
             }
         }
@@ -199,7 +215,7 @@ class AndroidStorageRepository(
                     input.copyTo(output, bufferSize = 64 * 1024)
                 }
             }
-            stagingFile.delete()
+            runCatching { stagingFile.delete() }
         }
         target.absolutePath
     }
@@ -209,23 +225,33 @@ class AndroidStorageRepository(
         treeUri: Uri,
         sanitizedName: String,
         mimeType: String
-    ): Uri? = runCatching {
-        val docId = DocumentsContract.getTreeDocumentId(treeUri)
-        val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-        val createdUri = DocumentsContract.createDocument(
-            context.contentResolver,
-            parentDocUri,
-            mimeType.ifBlank { "application/octet-stream" },
-            sanitizedName
-        ) ?: return null
+    ): Uri? {
+        var createdUri: Uri? = null
+        return runCatching {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            val created = DocumentsContract.createDocument(
+                appContext.contentResolver,
+                parentDocUri,
+                mimeType.ifBlank { "application/octet-stream" },
+                sanitizedName
+            ) ?: return null
+            createdUri = created
 
-        context.contentResolver.openOutputStream(createdUri)?.use { out ->
-            stagingFile.inputStream().use { input ->
-                input.copyTo(out, bufferSize = 64 * 1024)
+            val outStream = appContext.contentResolver.openOutputStream(created)
+                ?: throw IllegalStateException("Unable to open SAF output stream")
+            outStream.use { out ->
+                stagingFile.inputStream().use { input ->
+                    input.copyTo(out, bufferSize = 64 * 1024)
+                }
             }
-        }
-        createdUri
-    }.getOrNull()
+            created
+        }.onFailure {
+            createdUri?.let { orphan ->
+                runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, orphan) }
+            }
+        }.getOrNull()
+    }
 
     private fun resolveUniquePrivateTarget(sanitizedName: String): File {
         var candidate = File(privateVaultDir, sanitizedName)
@@ -242,18 +268,20 @@ class AndroidStorageRepository(
     }
 
     override fun deleteStagingFile(stagingFile: File) {
-        if (stagingFile.exists()) {
-            stagingFile.delete()
+        runCatching {
+            if (stagingFile.exists()) {
+                stagingFile.delete()
+            }
         }
     }
 
     override fun openInputStream(uri: Uri): InputStream? =
-        context.contentResolver.openInputStream(uri)
+        runCatching { appContext.contentResolver.openInputStream(uri) }.getOrNull()
 
     override fun persistTreePermission(treeUri: Uri) {
         runCatching {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            context.contentResolver.takePersistableUriPermission(treeUri, flags)
+            appContext.contentResolver.takePersistableUriPermission(treeUri, flags)
         }
     }
 

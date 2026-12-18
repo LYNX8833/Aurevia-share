@@ -11,12 +11,14 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Devices
@@ -41,8 +44,8 @@ import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -63,13 +66,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.domain.model.ConnectionState
 import com.example.domain.model.ConnectionStatusInfo
@@ -79,7 +85,8 @@ import com.example.domain.model.QrPairingPayload
 import com.example.networking.TcpProtocol
 import com.example.presentation.PairedTarget
 import com.example.presentation.QrCodeHelper
-import com.example.presentation.components.ConnectionTelemetryCard
+import com.example.presentation.components.ConnectionTelemetryStrip
+import com.example.presentation.components.RadarPulseVisualizer
 import com.example.presentation.components.SectionHeader
 import com.example.presentation.components.StatusBadge
 import com.example.ui.theme.AureviaSuccess
@@ -140,12 +147,12 @@ fun DiscoverAndQrScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             SectionHeader(
-                title = "Discover & Pair",
-                subtitle = "Wi-Fi Direct P2P or encrypted QR session handshake"
+                title = "Radar & QR Pair",
+                subtitle = "Discover nearby Wi-Fi Direct peers or exchange session tokens"
             )
 
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                val tabs = listOf("Nearby P2P", "Show QR", "Scan QR")
+                val tabs = listOf("Radar P2P", "Show QR", "Scan QR")
                 tabs.forEachIndexed { idx, label ->
                     SegmentedButton(
                         selected = selectedTab == idx,
@@ -173,7 +180,11 @@ fun DiscoverAndQrScreen(
                 isReceivingServerRunning = isReceivingServerRunning,
                 listeningPort = listeningPort,
                 onRequestPermAndScan = {
-                    if (hasWifiPerm) onStartDiscovery() else wifiPermLauncher.launch(requiredWifiPermissions)
+                    if (hasWifiPerm) {
+                        onStartDiscovery()
+                    } else {
+                        runCatching { wifiPermLauncher.launch(requiredWifiPermissions) }
+                    }
                 },
                 onStopDiscovery = onStopDiscovery,
                 onConnectPeer = onConnectPeer,
@@ -212,21 +223,50 @@ private fun NearbyPeersTab(
     var manualIp by remember { mutableStateOf("") }
     var manualPort by remember { mutableStateOf(TcpProtocol.DEFAULT_PORT.toString()) }
 
-    val pulse = rememberInfiniteTransition(label = "radarPulse")
-    val pulseAlpha by pulse.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-        label = "pulseAlpha"
-    )
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            ConnectionTelemetryCard(
+            RadarPulseVisualizer(
+                isScanning = isDiscovering,
+                peers = peers,
+                onPeerClick = { peer ->
+                    if (peer.availability == PeerAvailability.AVAILABLE) {
+                        onConnectPeer(peer.deviceAddress)
+                    }
+                }
+            )
+        }
+
+        item {
+            Button(
+                onClick = if (isDiscovering) onStopDiscovery else onRequestPermAndScan,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("wifi_direct_scan_button")
+            ) {
+                Icon(
+                    imageVector = if (isDiscovering) Icons.Default.Stop else Icons.Default.Radar,
+                    contentDescription = if (isDiscovering) "Stop discovery" else "Scan nearby",
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = when {
+                        !hasPermission -> "Grant Wi-Fi Permission & Scan"
+                        isDiscovering -> "Stop Radar Scan"
+                        else -> "Scan Nearby Devices"
+                    }
+                )
+            }
+        }
+
+        item {
+            ConnectionTelemetryStrip(
                 connectionStatus = connectionStatus,
                 pairedTarget = pairedTarget,
                 isReceivingServerRunning = isReceivingServerRunning,
@@ -235,143 +275,67 @@ private fun NearbyPeersTab(
             )
         }
 
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = if (isDiscovering) onStopDiscovery else onRequestPermAndScan,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("wifi_direct_scan_button")
-                ) {
-                    Icon(
-                        imageVector = if (isDiscovering) Icons.Default.Stop else Icons.Default.Radar,
-                        contentDescription = if (isDiscovering) "Stop discovery" else "Scan nearby",
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = when {
-                            !hasPermission -> "Grant Wi-Fi Permission & Scan"
-                            isDiscovering -> "Stop Scanning"
-                            else -> "Scan Nearby Devices"
-                        }
-                    )
-                }
-            }
-        }
-
-        if (isDiscovering) {
-            item {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = pulseAlpha)),
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.WifiTethering,
-                            contentDescription = "Scanning",
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = pulseAlpha)
-                        )
-                        Text(
-                            text = "Listening for Wi-Fi Direct peers on nearby devices...",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
-            }
-        }
-
-        if (peers.isEmpty()) {
+        if (peers.isNotEmpty()) {
             item {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "No Wi-Fi Direct peers detected yet",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = "Ensure Wi-Fi is enabled on both Android devices and Aurevia Share is open on the receiving device.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        } else {
-            items(peers, key = { it.deviceAddress }) { peer ->
-                val color = when (peer.availability) {
-                    PeerAvailability.CONNECTED -> AureviaSuccess
-                    PeerAvailability.AVAILABLE -> MaterialTheme.colorScheme.primary
-                    PeerAvailability.INVITED -> AureviaWarning
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                }
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("peer_card_${peer.deviceAddress}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Devices,
-                                contentDescription = peer.deviceName,
-                                tint = color,
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = peer.deviceName,
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Text(
-                                    text = peer.deviceAddress,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                StatusBadge(label = peer.availability.label, accentColor = color)
+                    Column {
+                        peers.forEachIndexed { idx, peer ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                             }
-                        }
-                        if (peer.availability == PeerAvailability.CONNECTED) {
-                            OutlinedButton(onClick = onDisconnectPeer) {
-                                Text("Disconnect")
+                            val color = when (peer.availability) {
+                                PeerAvailability.CONNECTED -> AureviaSuccess
+                                PeerAvailability.AVAILABLE -> MaterialTheme.colorScheme.primary
+                                PeerAvailability.INVITED -> AureviaWarning
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
-                        } else {
-                            Button(
-                                onClick = { onConnectPeer(peer.deviceAddress) },
-                                enabled = peer.availability == PeerAvailability.AVAILABLE
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp)
+                                    .testTag("peer_card_${peer.deviceAddress}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("Connect")
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Devices,
+                                        contentDescription = peer.deviceName,
+                                        tint = color,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = peer.deviceName,
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            text = "${peer.availability.label} • ${peer.deviceAddress}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                if (peer.availability == PeerAvailability.CONNECTED) {
+                                    OutlinedButton(onClick = onDisconnectPeer) {
+                                        Text("Unpair")
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = { onConnectPeer(peer.deviceAddress) },
+                                        enabled = peer.availability == PeerAvailability.AVAILABLE
+                                    ) {
+                                        Text("Connect")
+                                    }
+                                }
                             }
                         }
                     }
@@ -379,11 +343,10 @@ private fun NearbyPeersTab(
             }
         }
 
-        // Direct IP Fallback for Advanced / Dual-LAN Testing
+        // Direct IP Fallback
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -392,11 +355,11 @@ private fun NearbyPeersTab(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Direct Socket Pair (Manual IP)",
+                        text = "Direct Socket Pair",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "When both devices share a Wi-Fi Direct group or local hotspot, enter the receiver's IP shown on its QR tab.",
+                        text = "Enter the receiver IP shown on its Show QR screen if connecting over hotspot or LAN.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -428,12 +391,13 @@ private fun NearbyPeersTab(
                             onManualTarget(manualIp, port)
                         },
                         enabled = manualIp.isNotBlank(),
+                        shape = CircleShape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
                             .testTag("manual_connect_button")
                     ) {
-                        Text("Set Target Peer")
+                        Text("Pair with IP")
                     }
                 }
             }
@@ -464,14 +428,13 @@ private fun ShowQrTab(
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shape = MaterialTheme.shapes.medium,
+                shape = MaterialTheme.shapes.large,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -483,7 +446,7 @@ private fun ShowQrTab(
                             tint = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "Encrypted Session QR",
+                            text = "Receive via QR",
                             style = MaterialTheme.typography.titleLarge
                         )
                     }
@@ -491,29 +454,27 @@ private fun ShowQrTab(
                     if (qrBitmap != null) {
                         Surface(
                             color = Color.White,
-                            shape = MaterialTheme.shapes.small,
-                            modifier = Modifier
-                                .size(240.dp)
-                                .padding(4.dp)
+                            border = BorderStroke(3.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier.size(240.dp)
                         ) {
                             Image(
                                 bitmap = qrBitmap.asImageBitmap(),
                                 contentDescription = "Aurevia Share Pairing QR Code",
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(10.dp)
+                                    .padding(14.dp)
                             )
                         }
                     }
 
                     if (payload != null) {
-                        Text(
-                            text = "${payload.deviceName}  •  ${payload.hostIp}:${payload.port}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
+                        StatusBadge(
+                            label = "${payload.hostIp}:${payload.port}",
+                            accentColor = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "Token ${payload.sessionToken.take(12)}… (valid 10 min)",
+                            text = "${payload.deviceName} • Token ${payload.sessionToken.take(10)}…",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -521,6 +482,7 @@ private fun ShowQrTab(
 
                     Button(
                         onClick = onRefresh,
+                        shape = CircleShape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -532,7 +494,7 @@ private fun ShowQrTab(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Rotate Session Token & QR")
+                        Text("Rotate Session Token")
                     }
                 }
             }
@@ -548,8 +510,10 @@ private fun ScanQrTab(
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasCameraPermission by remember {
         mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED
+            runCatching {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                    PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
         )
     }
 
@@ -570,8 +534,7 @@ private fun ScanQrTab(
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shape = MaterialTheme.shapes.medium
+                shape = MaterialTheme.shapes.large
             ) {
                 Column(
                     modifier = Modifier.padding(24.dp),
@@ -585,16 +548,17 @@ private fun ScanQrTab(
                         modifier = Modifier.size(36.dp)
                     )
                     Text(
-                        text = "Camera Permission Needed",
+                        text = "Camera Access Required",
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(
-                        text = "Grant camera access to scan the receiving device's Aurevia QR code.",
+                        text = "Allow camera access to scan the receiver's Aurevia pairing code.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Button(
-                        onClick = { cameraPermLauncher.launch(Manifest.permission.CAMERA) },
+                        onClick = { runCatching { cameraPermLauncher.launch(Manifest.permission.CAMERA) } },
+                        shape = CircleShape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -610,10 +574,24 @@ private fun ScanQrTab(
 
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
     val reader = remember { MultiFormatReader() }
+    var boundCameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var isDisposed by remember { mutableStateOf(false) }
+    var cameraError by remember { mutableStateOf<String?>(null) }
 
-    DisposableEffect(Unit) {
+    val laserAnim = rememberInfiniteTransition(label = "laser")
+    val laserProgress by laserAnim.animateFloat(
+        initialValue = 0.15f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(tween(1700, easing = LinearEasing), RepeatMode.Reverse),
+        label = "laserY"
+    )
+    val laserColor = MaterialTheme.colorScheme.secondary
+
+    DisposableEffect(lifecycleOwner) {
         onDispose {
-            cameraExecutor.shutdown()
+            isDisposed = true
+            runCatching { boundCameraProvider?.unbindAll() }
+            runCatching { cameraExecutor.shutdown() }
         }
     }
 
@@ -628,7 +606,7 @@ private fun ScanQrTab(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(MaterialTheme.shapes.medium)
+                .clip(MaterialTheme.shapes.large)
                 .background(Color.Black)
         ) {
             AndroidView(
@@ -636,29 +614,35 @@ private fun ScanQrTab(
                     val previewView = PreviewView(ctx)
                     val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                     cameraProviderFuture.addListener({
-                        val cameraProvider = cameraProviderFuture.get()
-                        val preview = Preview.Builder().build().also {
-                            it.surfaceProvider = previewView.surfaceProvider
-                        }
-                        val analysis = ImageAnalysis.Builder()
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                            .build()
-                            .also { imageAnalysis ->
-                                imageAnalysis.setAnalyzer(cameraExecutor) { imageProxy ->
-                                    if (!pairedSuccess) {
-                                        val decoded = QrCodeHelper.decodeFromImageProxy(imageProxy, reader)
-                                        if (!decoded.isNullOrBlank()) {
-                                            previewView.post {
-                                                if (!pairedSuccess && onQrScanned(decoded)) {
-                                                    pairedSuccess = true
+                        if (isDisposed || cameraExecutor.isShutdown) return@addListener
+                        if (lifecycleOwner.lifecycle.currentState == Lifecycle.State.DESTROYED) return@addListener
+                        runCatching {
+                            val cameraProvider = cameraProviderFuture.get()
+                            boundCameraProvider = cameraProvider
+                            val preview = Preview.Builder().build().also {
+                                it.surfaceProvider = previewView.surfaceProvider
+                            }
+                            val analysis = ImageAnalysis.Builder()
+                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                .build()
+                                .also { imageAnalysis ->
+                                    imageAnalysis.setAnalyzer(cameraExecutor) { imageProxy ->
+                                        try {
+                                            if (!pairedSuccess && !isDisposed) {
+                                                val decoded = QrCodeHelper.decodeFromImageProxy(imageProxy, reader)
+                                                if (!decoded.isNullOrBlank()) {
+                                                    previewView.post {
+                                                        if (!pairedSuccess && !isDisposed && onQrScanned(decoded)) {
+                                                            pairedSuccess = true
+                                                        }
+                                                    }
                                                 }
                                             }
+                                        } finally {
+                                            imageProxy.close()
                                         }
                                     }
-                                    imageProxy.close()
                                 }
-                            }
-                        runCatching {
                             cameraProvider.unbindAll()
                             cameraProvider.bindToLifecycle(
                                 lifecycleOwner,
@@ -666,6 +650,8 @@ private fun ScanQrTab(
                                 preview,
                                 analysis
                             )
+                        }.onFailure { ex ->
+                            cameraError = ex.message ?: "Camera unavailable on this device"
                         }
                     }, ContextCompat.getMainExecutor(ctx))
                     previewView
@@ -673,28 +659,61 @@ private fun ScanQrTab(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Precision viewfinder frame
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(210.dp)
-                    .background(Color.Transparent)
-                    .padding(2.dp)
-            ) {
-                Surface(
-                    color = Color.Transparent,
-                    border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxSize()
-                ) {}
+            if (cameraError != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = cameraError ?: "Camera unavailable",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White
+                    )
+                }
+            }
+
+            // Animated laser reticle
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val boxSize = size.minDimension * 0.62f
+                val left = (size.width - boxSize) / 2f
+                val top = (size.height - boxSize) / 2f
+                val corner = 24.dp.toPx()
+                val stroke = 3.dp.toPx()
+                val c = if (pairedSuccess) AureviaSuccess else laserColor
+
+                // Top-left
+                drawLine(c, Offset(left, top), Offset(left + corner, top), stroke, StrokeCap.Round)
+                drawLine(c, Offset(left, top), Offset(left, top + corner), stroke, StrokeCap.Round)
+                // Top-right
+                drawLine(c, Offset(left + boxSize - corner, top), Offset(left + boxSize, top), stroke, StrokeCap.Round)
+                drawLine(c, Offset(left + boxSize, top), Offset(left + boxSize, top + corner), stroke, StrokeCap.Round)
+                // Bottom-left
+                drawLine(c, Offset(left, top + boxSize), Offset(left + corner, top + boxSize), stroke, StrokeCap.Round)
+                drawLine(c, Offset(left, top + boxSize - corner), Offset(left, top + boxSize), stroke, StrokeCap.Round)
+                // Bottom-right
+                drawLine(c, Offset(left + boxSize - corner, top + boxSize), Offset(left + boxSize, top + boxSize), stroke, StrokeCap.Round)
+                drawLine(c, Offset(left + boxSize, top + boxSize - corner), Offset(left + boxSize, top + boxSize), stroke, StrokeCap.Round)
+
+                if (!pairedSuccess) {
+                    val y = top + boxSize * laserProgress
+                    drawLine(
+                        color = c.copy(alpha = 0.85f),
+                        start = Offset(left + 10.dp.toPx(), y),
+                        end = Offset(left + boxSize - 10.dp.toPx(), y),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
             }
         }
 
         Text(
             text = if (pairedSuccess) {
-                "QR Paired! Switch to Send to transfer files."
+                "QR Paired! Switch to Send to start transfer."
             } else {
-                "Point camera at the receiver's Aurevia QR code"
+                "Align the receiver's QR code inside the brackets"
             },
             style = MaterialTheme.typography.bodyMedium,
             color = if (pairedSuccess) AureviaSuccess else MaterialTheme.colorScheme.onSurfaceVariant

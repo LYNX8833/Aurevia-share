@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -19,17 +20,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -40,11 +40,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -55,6 +59,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.domain.model.TransferStatus
 import com.example.presentation.AureviaViewModel
 import com.example.presentation.components.IncomingTransferApprovalDialog
 import com.example.presentation.screens.DiscoverAndQrScreen
@@ -63,6 +68,7 @@ import com.example.presentation.screens.HomeScreen
 import com.example.presentation.screens.SendFilesScreen
 import com.example.presentation.screens.SettingsScreen
 import com.example.ui.theme.AureviaShareTheme
+import kotlinx.coroutines.CancellationException
 
 object AureviaRoutes {
     const val HOME = "home"
@@ -81,10 +87,9 @@ private data class NavDestinationItem(
 
 private val navItems = listOf(
     NavDestinationItem(AureviaRoutes.HOME, "Home", Icons.Filled.Home, Icons.Outlined.Home),
-    NavDestinationItem(AureviaRoutes.DISCOVER, "Discover", Icons.Filled.WifiTethering, Icons.Outlined.WifiTethering),
+    NavDestinationItem(AureviaRoutes.DISCOVER, "Radar", Icons.Filled.WifiTethering, Icons.Outlined.WifiTethering),
     NavDestinationItem(AureviaRoutes.SEND, "Send", Icons.Filled.ArrowUpward, Icons.Outlined.ArrowUpward),
-    NavDestinationItem(AureviaRoutes.HISTORY, "History", Icons.Filled.History, Icons.Outlined.History),
-    NavDestinationItem(AureviaRoutes.SETTINGS, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings)
+    NavDestinationItem(AureviaRoutes.HISTORY, "Activity", Icons.Filled.History, Icons.Outlined.History)
 )
 
 class MainActivity : ComponentActivity() {
@@ -105,6 +110,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AureviaRootApp(viewModel: AureviaViewModel) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val hapticFeedback = LocalHapticFeedback.current
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -124,6 +131,47 @@ fun AureviaRootApp(viewModel: AureviaViewModel) {
     val activeQrPayload by viewModel.activeQrPayload.collectAsStateWithLifecycle()
 
     var discoverInitialTab by remember { mutableIntStateOf(0) }
+    val trackedStatuses = remember { mutableStateMapOf<String, TransferStatus>() }
+
+    LaunchedEffect(activeTransfers) {
+        var triggerSuccessHaptic = false
+        var triggerErrorHaptic = false
+        val currentIds = activeTransfers.map { it.transferId }.toSet()
+        trackedStatuses.keys.retainAll(currentIds)
+
+        for (item in activeTransfers) {
+            val prev = trackedStatuses[item.transferId]
+            if (prev != null && prev != item.status) {
+                val wasActive = prev == TransferStatus.QUEUED ||
+                    prev == TransferStatus.AWAITING_APPROVAL ||
+                    prev == TransferStatus.IN_PROGRESS ||
+                    prev == TransferStatus.VERIFYING ||
+                    prev == TransferStatus.PAUSED
+                if (wasActive && item.status == TransferStatus.COMPLETED) {
+                    triggerSuccessHaptic = true
+                } else if (wasActive && item.status == TransferStatus.FAILED) {
+                    triggerErrorHaptic = true
+                }
+            }
+            trackedStatuses[item.transferId] = item.status
+        }
+
+        if (triggerSuccessHaptic) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                } else {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                }
+            }
+        } else if (triggerErrorHaptic) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    view.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                }
+            }
+        }
+    }
 
     val notificationPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -132,19 +180,26 @@ fun AureviaRootApp(viewModel: AureviaViewModel) {
 
     fun ensureNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && settings.transferNotificationsEnabled) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
+            val granted = runCatching {
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
             if (!granted) {
-                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                runCatching { notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
             }
         }
     }
 
     LaunchedEffect(Unit) {
         viewModel.uiMessages.collect { message ->
-            snackbarHostState.showSnackbar(message)
+            try {
+                snackbarHostState.showSnackbar(message)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -152,12 +207,14 @@ fun AureviaRootApp(viewModel: AureviaViewModel) {
     val currentRoute = navBackStackEntry?.destination?.route ?: AureviaRoutes.HOME
 
     fun navigateTopLevel(route: String) {
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
+        runCatching {
+            navController.navigate(route) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
             }
-            launchSingleTop = true
-            restoreState = true
         }
     }
 
@@ -177,9 +234,10 @@ fun AureviaRootApp(viewModel: AureviaViewModel) {
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
-                if (!useRail) {
+                if (!useRail && currentRoute != AureviaRoutes.SETTINGS) {
                     NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp
                     ) {
                         navItems.forEach { item ->
                             val selected = currentRoute == item.route
@@ -196,6 +254,11 @@ fun AureviaRootApp(viewModel: AureviaViewModel) {
                                     )
                                 },
                                 label = { Text(item.label, maxLines = 1) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                ),
                                 modifier = Modifier.testTag("nav_${item.route}")
                             )
                         }
@@ -246,6 +309,7 @@ fun AureviaRootApp(viewModel: AureviaViewModel) {
                             peers = peers,
                             activeTransfers = activeTransfers,
                             recentHistory = recentHistory,
+                            selectedQueueCount = selectedFiles.size,
                             isReceivingServerRunning = isReceivingServerRunning,
                             listeningPort = listeningPort,
                             onSendFilesClick = { navigateTopLevel(AureviaRoutes.SEND) },
@@ -264,12 +328,16 @@ fun AureviaRootApp(viewModel: AureviaViewModel) {
                                 discoverInitialTab = 0
                                 navigateTopLevel(AureviaRoutes.DISCOVER)
                             },
+                            onOpenSettings = {
+                                runCatching { navController.navigate(AureviaRoutes.SETTINGS) }
+                            },
                             onConnectPeer = { viewModel.connectToPeer(it) },
                             onDisconnectPeer = { viewModel.disconnectPeer() },
                             onPauseTransfer = { viewModel.pauseTransfer(it) },
                             onRetryTransfer = { viewModel.retryTransfer(it) },
                             onCancelTransfer = { viewModel.cancelTransfer(it) },
-                            onOpenHistory = { navigateTopLevel(AureviaRoutes.HISTORY) }
+                            onOpenHistory = { navigateTopLevel(AureviaRoutes.HISTORY) },
+                            onClearFinishedTransfers = { viewModel.clearFinishedTransfers() }
                         )
                     }
 
@@ -309,6 +377,7 @@ fun AureviaRootApp(viewModel: AureviaViewModel) {
                             selectedCategory = selectedCategory,
                             pairedTarget = pairedTarget,
                             connectionStatus = connectionStatus,
+                            activeTransfers = activeTransfers,
                             onAddFiles = { viewModel.addFilesFromUris(it) },
                             onAddFolder = { viewModel.addFolderFromTreeUri(it) },
                             onRemoveFile = { viewModel.removeSelectedFile(it) },
@@ -320,10 +389,13 @@ fun AureviaRootApp(viewModel: AureviaViewModel) {
                             },
                             onSendNow = {
                                 ensureNotificationPermissionIfNeeded()
-                                if (viewModel.startSendingSelectedFiles()) {
-                                    navigateTopLevel(AureviaRoutes.HOME)
-                                }
-                            }
+                                viewModel.startSendingSelectedFiles()
+                            },
+                            onPauseTransfer = { viewModel.pauseTransfer(it) },
+                            onRetryTransfer = { viewModel.retryTransfer(it) },
+                            onCancelTransfer = { viewModel.cancelTransfer(it) },
+                            onClearFinishedTransfers = { viewModel.clearFinishedTransfers() },
+                            onPickerUnavailable = { msg -> viewModel.showMessage(msg) }
                         )
                     }
 
@@ -338,6 +410,13 @@ fun AureviaRootApp(viewModel: AureviaViewModel) {
                     composable(AureviaRoutes.SETTINGS) {
                         SettingsScreen(
                             settings = settings,
+                            onBack = {
+                                runCatching {
+                                    if (navController.previousBackStackEntry != null) {
+                                        navController.popBackStack()
+                                    }
+                                }
+                            },
                             onUpdateDeviceName = { viewModel.updateDeviceName(it) },
                             onUpdateDownloadDestination = { viewModel.updateDownloadDestination(it) },
                             onUpdateAppearance = { viewModel.updateAppearanceMode(it) },

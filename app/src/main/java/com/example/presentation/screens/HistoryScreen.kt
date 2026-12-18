@@ -1,6 +1,5 @@
 package com.example.presentation.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,15 +10,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.CallMade
-import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +36,7 @@ import com.example.database.TransferHistoryEntity
 import com.example.domain.model.TransferDirection
 import com.example.domain.model.TransferStatus
 import com.example.presentation.Formatters
+import com.example.presentation.components.FileTypeAvatar
 import com.example.presentation.components.SectionHeader
 import com.example.presentation.components.StatusBadge
 import com.example.ui.theme.AureviaError
@@ -57,19 +55,42 @@ fun HistoryScreen(
     val filtered = remember(history, statusFilter) {
         if (statusFilter == null) history else history.filter { it.statusEnum() == statusFilter }
     }
+    val completedRecords = remember(history) { history.filter { it.statusEnum() == TransferStatus.COMPLETED } }
+    val totalCompletedBytes = remember(completedRecords) { completedRecords.sumOf { it.totalBytes } }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
             SectionHeader(
-                title = "Transfer History",
-                subtitle = "${history.size} recorded transfer(s) in Room",
+                title = "Activity",
+                subtitle = "${history.size} recorded transfers",
                 actionLabel = if (history.isNotEmpty()) "Clear All" else null,
                 onAction = if (history.isNotEmpty()) onClearHistory else null
             )
+        }
+
+        // Summary Metrics Strip
+        if (history.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MetricChipCard(
+                        label = "VERIFIED",
+                        value = "${completedRecords.size}",
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricChipCard(
+                        label = "DATA MOVED",
+                        value = Formatters.formatBytes(totalCompletedBytes),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
 
         item {
@@ -103,7 +124,6 @@ fun HistoryScreen(
             item {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -116,14 +136,14 @@ fun HistoryScreen(
                             imageVector = Icons.Default.History,
                             contentDescription = "Empty transfer history",
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(30.dp)
                         )
                         Text(
                             text = "No matching transfers",
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "Every completed, failed, or cancelled transfer is persisted locally with SHA-256 verification.",
+                            text = "Completed, failed, and cancelled transfers are saved locally with SHA-256 verification.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -131,18 +151,60 @@ fun HistoryScreen(
                 }
             }
         } else {
-            items(filtered, key = { it.id }) { entity ->
-                HistoryDetailCard(
-                    entity = entity,
-                    onDelete = { onDeleteRecord(entity.id) }
-                )
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        filtered.forEachIndexed { idx, entity ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                            }
+                            HistoryDetailRow(
+                                entity = entity,
+                                onDelete = { onDeleteRecord(entity.id) }
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun HistoryDetailCard(
+private fun MetricChipCard(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.medium,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+@Composable
+private fun HistoryDetailRow(
     entity: TransferHistoryEntity,
     onDelete: () -> Unit
 ) {
@@ -154,120 +216,97 @@ private fun HistoryDetailCard(
         else -> MaterialTheme.colorScheme.primary
     }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shape = MaterialTheme.shapes.medium,
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("history_card_${entity.id}")
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("history_card_${entity.id}"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = if (entity.directionEnum() == TransferDirection.SEND) {
-                            Icons.AutoMirrored.Filled.CallMade
-                        } else {
-                            Icons.AutoMirrored.Filled.CallReceived
-                        },
-                        contentDescription = entity.direction,
-                        tint = statusColor,
-                        modifier = Modifier.size(20.dp)
+                FileTypeAvatar(fileName = entity.fileName, mimeType = entity.mimeType)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = entity.fileName,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = entity.fileName,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${if (entity.directionEnum() == TransferDirection.SEND) "Sent to" else "Received from"} ${entity.peerName}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.testTag("delete_history_button_${entity.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = "Delete history entry",
-                        modifier = Modifier.size(18.dp)
+                    val dirLabel = if (entity.directionEnum() == TransferDirection.SEND) "Sent to" else "From"
+                    Text(
+                        text = "$dirLabel ${entity.peerName} • ${Formatters.formatTimestamp(entity.timestampMs)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.testTag("delete_history_button_${entity.id}")
             ) {
-                Text(
-                    text = "${Formatters.formatBytes(entity.bytesTransferred)} / ${Formatters.formatBytes(entity.totalBytes)}",
-                    style = MaterialTheme.typography.labelMedium
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = "Delete history entry",
+                    modifier = Modifier.size(18.dp)
                 )
-                if (entity.averageSpeedMbPerSec > 0.0) {
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = Formatters.formatBytes(entity.bytesTransferred),
+                style = MaterialTheme.typography.labelMedium
+            )
+            if (entity.averageSpeedMbPerSec > 0.0) {
+                Text(
+                    text = Formatters.formatSpeed(entity.averageSpeedMbPerSec),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+            }
+            if (status == TransferStatus.COMPLETED && entity.sha256.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.VerifiedUser,
+                        contentDescription = "Verified",
+                        tint = AureviaSuccess,
+                        modifier = Modifier.size(14.dp)
+                    )
                     Text(
-                        text = Formatters.formatSpeed(entity.averageSpeedMbPerSec),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
+                        text = entity.sha256.take(8),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AureviaSuccess
                     )
                 }
+            } else {
                 StatusBadge(label = status.name, accentColor = statusColor)
             }
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (entity.sha256.isNotBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.VerifiedUser,
-                            contentDescription = "SHA-256 digest",
-                            tint = if (status == TransferStatus.COMPLETED) AureviaSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "SHA-256 ${entity.sha256.take(16)}…",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Text(
-                    text = Formatters.formatTimestamp(entity.timestampMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            if (!entity.errorMessage.isNullOrBlank()) {
-                Text(
-                    text = entity.errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AureviaError
-                )
-            }
+        if (!entity.errorMessage.isNullOrBlank()) {
+            Text(
+                text = entity.errorMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = AureviaError
+            )
         }
     }
 }
